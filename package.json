@@ -13,6 +13,7 @@
     "start": "node --env-file-if-exists=.env dist/server.js",
     "seed": "node --env-file-if-exists=.env -r ts-node/register src/scripts/seed.ts",
     "test": "jest",
+    "test:e2e": "playwright test",
     "test:coverage": "jest --coverage",
     "test:contract": "node --env-file-if-exists=.env --test -r ts-node/register src/tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -30,6 +31,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
     "@types/express": "5.0.6",
     "@types/jest": "30.0.0",
     "@types/node": "24.19.0",

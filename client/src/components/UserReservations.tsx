@@ -35,7 +35,10 @@ export function UserReservations({
   const displayedError = cancellationError ?? error;
 
   return (
-    <section className="rounded-2xl border border-stone-300 bg-white p-5 shadow-sm">
+    <section
+      aria-label="My Bookings"
+      className="rounded-2xl border border-stone-300 bg-white p-5 shadow-sm"
+    >
       <p className="text-xs font-semibold tracking-[0.16em] text-amber-800 uppercase">Dashboard</p>
       <h2 className="mt-1 text-2xl text-stone-900">My Bookings</h2>
 
