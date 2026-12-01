@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "CampusHub Reservation API",
-    "version": "1.2.0",
-    "description": "CS 5500 Lab 4: resource reservations persisted in MongoDB through Mongoose, with catalog availability filtering and reservation status transitions. Responses are direct objects/arrays and errors are {code, message}. Resource and reservation ids are MongoDB ObjectIds. There is no authentication. Unmatched routes return 404 ErrorResponse. Calendar validity and interval ordering are checked at runtime in addition to schema formats.",
+    "version": "1.3.0",
+    "description": "CS 5500 Lab 4 / Lab 10: resource reservations persisted in MongoDB through Mongoose, with catalog availability filtering and reservation status transitions. Responses are direct objects/arrays and errors are {code, message}. Resource and reservation ids are MongoDB ObjectIds. Since 1.3.0 (Lab 10) every reservation endpoint requires an HS256 JWT bearer token from POST /auth/login; the resource catalog and health check stay public. Unmatched routes return 404 ErrorResponse. Calendar validity and interval ordering are checked at runtime in addition to schema formats.",
     "license": {
       "name": "UNLICENSED"
     }
@@ -26,6 +26,10 @@
     {
       "name": "Health",
       "description": "HTTP liveness."
+    },
+    {
+      "name": "Auth",
+      "description": "Demo login that issues bearer tokens."
     }
   ],
   "security": [],
@@ -62,7 +66,7 @@
         "operationId": "listResources",
         "tags": ["Resources"],
         "summary": "List resources, optionally filtered by type and availability",
-        "description": "Returns the resource catalog stored in MongoDB, ordered by id. STUDY_ROOM is a query-only alias for ROOM to support the assignment curl example. type and isAvailable may be combined and are then applied together. Unknown query parameters and repeated values are rejected.",
+        "description": "Returns the resource catalog stored in MongoDB, ordered by id. STUDY_ROOM is a query-only alias for ROOM to support the assignment curl example. type and isAvailable may be combined and are then applied together. Unknown query parameters and repeated values are rejected. The catalog is public and needs no token.",
         "parameters": [
           {
             "name": "type",
@@ -122,7 +126,7 @@
         "operationId": "createReservation",
         "tags": ["Reservations"],
         "summary": "Create a time-slotted reservation",
-        "description": "Persists a CONFIRMED reservation in MongoDB. Any non-cancelled reservation for the same resource with an overlapping time interval causes 409; bookings for one resource are serialized within a single server process. A resourceId that is not an existing resource's ObjectId returns 404. A syntactically valid userId is accepted without a user database. Unknown query parameters are rejected. Only uncompressed JSON request bodies are supported; compressed Content-Encoding values return 415.",
+        "description": "Persists a CONFIRMED reservation in MongoDB. Any non-cancelled reservation for the same resource with an overlapping time interval causes 409; bookings for one resource are serialized within a single server process. A resourceId that is not an existing resource's ObjectId returns 404. Unknown query parameters are rejected. Only uncompressed JSON request bodies are supported; compressed Content-Encoding values return 415. Requires a bearer token; userId must equal the token subject, otherwise 403 FORBIDDEN.",
         "requestBody": {
           "required": true,
           "content": {
@@ -161,6 +165,12 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -176,7 +186,12 @@
           "500": {
             "$ref": "#/components/responses/InternalError"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/reservations/user/{userId}": {
@@ -184,7 +199,7 @@
         "operationId": "listUserReservations",
         "tags": ["Reservations"],
         "summary": "List every reservation for one user",
-        "description": "Returns all reservations belonging to the requested user, in creation (ObjectId) order, including CANCELLED reservations and reservations whose endTime has already passed, so a cancellation stays observable. The optional status parameter narrows the list to one status. Returns [] when none exist. Unknown query parameters are rejected. Changed in 1.2.0: version 1.1.0 returned only non-cancelled reservations ending in the future.",
+        "description": "Returns all reservations belonging to the requested user, in creation (ObjectId) order, including CANCELLED reservations and reservations whose endTime has already passed, so a cancellation stays observable. The optional status parameter narrows the list to one status. Returns [] when none exist. Unknown query parameters are rejected. Changed in 1.2.0: version 1.1.0 returned only non-cancelled reservations ending in the future. Requires a bearer token; userId must equal the token subject unless the caller is an ADMIN, otherwise 403 FORBIDDEN.",
         "parameters": [
           {
             "name": "userId",
@@ -233,10 +248,21 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/reservations/{id}/cancel": {
@@ -244,7 +270,7 @@
         "operationId": "cancelReservation",
         "tags": ["Reservations"],
         "summary": "Cancel a reservation",
-        "description": "Transitions a PENDING or CONFIRMED reservation to CANCELLED and returns it. The released interval stops blocking overlap checks immediately, so the slot becomes bookable again. Cancelling an already CANCELLED reservation is a 409 INVALID_STATE_TRANSITION rather than a silent no-op. An id that is not an existing reservation's ObjectId returns 404. The request takes no body; unknown query parameters are rejected.",
+        "description": "Transitions a PENDING or CONFIRMED reservation to CANCELLED and returns it. The released interval stops blocking overlap checks immediately, so the slot becomes bookable again. Cancelling an already CANCELLED reservation is a 409 INVALID_STATE_TRANSITION rather than a silent no-op. An id that is not an existing reservation's ObjectId returns 404. The request takes no body; unknown query parameters are rejected. Requires a bearer token. A STUDENT may cancel only their own reservations; another user's reservation returns 404 so reservation ids cannot be probed. An ADMIN may cancel any reservation.",
         "parameters": [
           {
             "name": "id",
@@ -278,6 +304,9 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "404": {
             "$ref": "#/components/responses/ReservationNotFound"
           },
@@ -287,7 +316,12 @@
           "500": {
             "$ref": "#/components/responses/InternalError"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/reservations/{id}/confirm": {
@@ -295,7 +329,7 @@
         "operationId": "confirmReservation",
         "tags": ["Reservations"],
         "summary": "Confirm a pending reservation",
-        "description": "Transitions a PENDING reservation to CONFIRMED and returns it. CONFIRMED and CANCELLED are both rejected with 409 INVALID_STATE_TRANSITION: CANCELLED is terminal, and a reservation cannot be confirmed twice. An id that is not an existing reservation's ObjectId returns 404. The request takes no body; unknown query parameters are rejected.",
+        "description": "Transitions a PENDING reservation to CONFIRMED and returns it. CONFIRMED and CANCELLED are both rejected with 409 INVALID_STATE_TRANSITION: CANCELLED is terminal, and a reservation cannot be confirmed twice. An id that is not an existing reservation's ObjectId returns 404. The request takes no body; unknown query parameters are rejected. Requires a bearer token with role ADMIN; any other role returns 403 FORBIDDEN.",
         "parameters": [
           {
             "name": "id",
@@ -329,11 +363,82 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ReservationNotFound"
           },
           "409": {
             "$ref": "#/components/responses/StateConflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "operationId": "login",
+        "tags": ["Auth"],
+        "summary": "Exchange demo credentials for a bearer token",
+        "description": "Verifies the seeded user's scrypt password hash and returns an HS256 JWT. Unknown users and wrong passwords return the same 401 INVALID_CREDENTIALS. Unknown query parameters are rejected. Only uncompressed JSON request bodies are supported.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              },
+              "example": {
+                "userId": "student-a",
+                "password": "<DEMO_USER_PASSWORD>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Credentials accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "Unknown user or wrong password.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "code": "INVALID_CREDENTIALS",
+                  "message": "The user ID or password is incorrect."
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -360,7 +465,7 @@
         "type": "string",
         "format": "date-time",
         "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d{1,3})?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d)$",
-        "description": "Calendar-valid ISO 8601 / RFC 3339 timestamp with uppercase T, seconds, Z or numeric offset, and optional 1\u20133 fractional digits. Years 0001\u20139999; no leap seconds. Responses normalize to UTC milliseconds.",
+        "description": "Calendar-valid ISO 8601 / RFC 3339 timestamp with uppercase T, seconds, Z or numeric offset, and optional 1–3 fractional digits. Years 0001–9999; no leap seconds. Responses normalize to UTC milliseconds.",
         "example": "2026-10-01T10:00:00Z"
       },
       "User": {
@@ -378,7 +483,7 @@
             "pattern": "\\S"
           }
         },
-        "description": "Minimal user data model for future persistence; no user management or authentication endpoint is implemented."
+        "description": "Public user data. Users are created by the seed script; there is no registration endpoint."
       },
       "Resource": {
         "type": "object",
@@ -473,6 +578,9 @@
               "NOT_FOUND",
               "PAYLOAD_TOO_LARGE",
               "UNSUPPORTED_MEDIA_TYPE",
+              "UNAUTHORIZED",
+              "INVALID_CREDENTIALS",
+              "FORBIDDEN",
               "INTERNAL_ERROR"
             ]
           },
@@ -495,11 +603,72 @@
             "$ref": "#/components/schemas/Timestamp"
           }
         }
+      },
+      "UserRole": {
+        "type": "string",
+        "enum": ["STUDENT", "ADMIN"]
+      },
+      "AuthenticatedUser": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "role"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "\\S"
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole"
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["userId", "password"],
+        "properties": {
+          "userId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "format": "password"
+          }
+        }
+      },
+      "LoginResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token", "tokenType", "expiresAt", "user"],
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tokenType": {
+            "type": "string",
+            "enum": ["Bearer"]
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user": {
+            "$ref": "#/components/schemas/AuthenticatedUser"
+          }
+        }
       }
     },
     "responses": {
       "BadRequest": {
-        "description": "Invalid query, path, JSON body, timestamp, or interval.",
+        "description": "Invalid query, path, JSON body, timestamp, or interval; duplicate query parameters; or field names that start with $, contain ., or name an object prototype.",
         "content": {
           "application/json": {
             "schema": {
@@ -619,6 +788,50 @@
             }
           }
         }
+      },
+      "Unauthorized": {
+        "description": "Missing, malformed, forged, or expired bearer token.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "code": "UNAUTHORIZED",
+              "message": "A valid bearer token is required."
+            }
+          }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "description": "Bearer challenge.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The authenticated user may not perform this action.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "code": "FORBIDDEN",
+              "message": "You are not allowed to access this resource."
+            }
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "HS256 token from POST /auth/login. Claims: iss=campushub, sub=userId, role=STUDENT|ADMIN, iat, exp."
       }
     }
   }

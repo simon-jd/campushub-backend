@@ -1,5 +1,6 @@
 import { Error as MongooseError } from 'mongoose';
 import { absentId, at, createResource, HOUR, MINUTE, seedReservation } from '../../test/factories';
+import type { Actor } from '../../interfaces/auth.interface';
 import type { ReservationResult } from '../../interfaces/reservation-result.interface';
 import {
   createReservation,
@@ -7,6 +8,12 @@ import {
   seedReservations,
   updateReservationStatus,
 } from '../reservation.service';
+
+// Transition actors. The route layer restricts confirm to ADMIN, so confirmations here use ADMIN;
+// cancellations use the reservation's owner (book() defaults to alice, seedReservation to seed-user).
+const ALICE: Actor = { userId: 'alice', role: 'STUDENT' };
+const SEED_USER: Actor = { userId: 'seed-user', role: 'STUDENT' };
+const ADMIN: Actor = { userId: 'staff-1', role: 'ADMIN' };
 
 // Services receive already-typed input, so these tests deliberately bypass the controller's
 // validation to prove the service and schema defend themselves against bad data.
@@ -149,7 +156,7 @@ describe('createReservation — double booking and overlap boundaries', () => {
     const resource = await createResource();
     const first = await book(resource.id, 0, HOUR);
     if (first.kind !== 'created') throw new Error('setup failed');
-    await updateReservationStatus(first.reservation.id, 'CANCELLED');
+    await updateReservationStatus(first.reservation.id, 'CANCELLED', ALICE);
 
     expect((await book(resource.id, 0, HOUR, 'bob')).kind).toBe('created');
   });
@@ -289,7 +296,7 @@ describe('listUserReservations', () => {
     const first = await book(resource.id, 0, HOUR);
     const second = await book(resource.id, 2 * HOUR, 3 * HOUR);
     if (first.kind !== 'created' || second.kind !== 'created') throw new Error('setup failed');
-    await updateReservationStatus(first.reservation.id, 'CANCELLED');
+    await updateReservationStatus(first.reservation.id, 'CANCELLED', ALICE);
 
     const all = await listUserReservations('alice');
 
@@ -345,7 +352,7 @@ describe('updateReservationStatus', () => {
     const created = await book(resource.id, 0, HOUR);
     if (created.kind !== 'created') throw new Error('setup failed');
 
-    const result = await updateReservationStatus(created.reservation.id, 'CANCELLED');
+    const result = await updateReservationStatus(created.reservation.id, 'CANCELLED', ALICE);
 
     expect(result).toEqual({
       kind: 'updated',
@@ -357,7 +364,7 @@ describe('updateReservationStatus', () => {
     const resource = await createResource();
     const pending = await seedReservation(resource.id);
 
-    const result = await updateReservationStatus(pending.id, 'CANCELLED');
+    const result = await updateReservationStatus(pending.id, 'CANCELLED', SEED_USER);
 
     expect(result.kind).toBe('updated');
   });
@@ -366,7 +373,7 @@ describe('updateReservationStatus', () => {
     const resource = await createResource();
     const pending = await seedReservation(resource.id);
 
-    const result = await updateReservationStatus(pending.id, 'CONFIRMED');
+    const result = await updateReservationStatus(pending.id, 'CONFIRMED', ADMIN);
 
     expect(result).toEqual({
       kind: 'updated',
@@ -378,9 +385,9 @@ describe('updateReservationStatus', () => {
     const resource = await createResource();
     const created = await book(resource.id, 0, HOUR);
     if (created.kind !== 'created') throw new Error('setup failed');
-    await updateReservationStatus(created.reservation.id, 'CANCELLED');
+    await updateReservationStatus(created.reservation.id, 'CANCELLED', ALICE);
 
-    expect(await updateReservationStatus(created.reservation.id, 'CANCELLED')).toEqual({
+    expect(await updateReservationStatus(created.reservation.id, 'CANCELLED', ALICE)).toEqual({
       kind: 'invalid_state',
     });
   });
@@ -388,9 +395,9 @@ describe('updateReservationStatus', () => {
   it('treats CANCELLED as terminal: it cannot be confirmed again', async () => {
     const resource = await createResource();
     const pending = await seedReservation(resource.id);
-    await updateReservationStatus(pending.id, 'CANCELLED');
+    await updateReservationStatus(pending.id, 'CANCELLED', SEED_USER);
 
-    expect(await updateReservationStatus(pending.id, 'CONFIRMED')).toEqual({
+    expect(await updateReservationStatus(pending.id, 'CONFIRMED', ADMIN)).toEqual({
       kind: 'invalid_state',
     });
   });
@@ -400,19 +407,21 @@ describe('updateReservationStatus', () => {
     const created = await book(resource.id, 0, HOUR);
     if (created.kind !== 'created') throw new Error('setup failed');
 
-    expect(await updateReservationStatus(created.reservation.id, 'CONFIRMED')).toEqual({
+    expect(await updateReservationStatus(created.reservation.id, 'CONFIRMED', ADMIN)).toEqual({
       kind: 'invalid_state',
     });
   });
 
   it('reports not_found for an absent reservation id', async () => {
-    expect(await updateReservationStatus(absentId(), 'CANCELLED')).toEqual({ kind: 'not_found' });
+    expect(await updateReservationStatus(absentId(), 'CANCELLED', ALICE)).toEqual({
+      kind: 'not_found',
+    });
   });
 
   it.each(['', 'abc', '12345', 'g'.repeat(24), '../etc/passwd', '{"$ne":null}'])(
     'reports not_found for malformed id %j without querying',
     async (id) => {
-      expect(await updateReservationStatus(id, 'CANCELLED')).toEqual({ kind: 'not_found' });
+      expect(await updateReservationStatus(id, 'CANCELLED', ALICE)).toEqual({ kind: 'not_found' });
     },
   );
 
@@ -423,12 +432,63 @@ describe('updateReservationStatus', () => {
 
     const results = await Promise.all(
       Array.from({ length: 10 }, () =>
-        updateReservationStatus(created.reservation.id, 'CANCELLED'),
+        updateReservationStatus(created.reservation.id, 'CANCELLED', ALICE),
       ),
     );
 
     expect(results.filter((result) => result.kind === 'updated')).toHaveLength(1);
     expect(results.filter((result) => result.kind === 'invalid_state')).toHaveLength(9);
+  });
+});
+
+describe('updateReservationStatus — ownership (Lab 10)', () => {
+  it('reports not_found when a student cancels someone else’s reservation, and changes nothing', async () => {
+    const resource = await createResource();
+    const created = await book(resource.id, 0, HOUR, 'bob');
+    if (created.kind !== 'created') throw new Error('setup failed');
+
+    expect(await updateReservationStatus(created.reservation.id, 'CANCELLED', ALICE)).toEqual({
+      kind: 'not_found',
+    });
+    expect(await listUserReservations('bob')).toEqual([created.reservation]);
+  });
+
+  it('reports not_found, not invalid_state, for another user’s already-cancelled reservation', async () => {
+    const resource = await createResource();
+    const created = await book(resource.id, 0, HOUR, 'bob');
+    if (created.kind !== 'created') throw new Error('setup failed');
+    await updateReservationStatus(created.reservation.id, 'CANCELLED', {
+      userId: 'bob',
+      role: 'STUDENT',
+    });
+
+    expect(await updateReservationStatus(created.reservation.id, 'CANCELLED', ALICE)).toEqual({
+      kind: 'not_found',
+    });
+  });
+
+  it('lets an ADMIN cancel any user’s reservation', async () => {
+    const resource = await createResource();
+    const created = await book(resource.id, 0, HOUR, 'bob');
+    if (created.kind !== 'created') throw new Error('setup failed');
+
+    expect(await updateReservationStatus(created.reservation.id, 'CANCELLED', ADMIN)).toEqual({
+      kind: 'updated',
+      reservation: { ...created.reservation, status: 'CANCELLED' },
+    });
+  });
+
+  it('matches the owner exactly, not by an operator-shaped actor id', async () => {
+    const resource = await createResource();
+    const created = await book(resource.id, 0, HOUR, 'bob');
+    if (created.kind !== 'created') throw new Error('setup failed');
+
+    const result = await updateReservationStatus(created.reservation.id, 'CANCELLED', {
+      userId: '{"$ne":null}',
+      role: 'STUDENT',
+    });
+
+    expect(result).toEqual({ kind: 'not_found' });
   });
 });
 

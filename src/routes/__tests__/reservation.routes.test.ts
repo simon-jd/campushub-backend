@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { app } from '../../app';
+import { bearer } from '../../test/auth';
 import type { CreateReservationRequest } from '../../types/reservation';
 import {
   absentId,
@@ -14,6 +15,11 @@ import {
 // End-to-end HTTP tests: real Express app, real Mongoose, in-memory MongoDB. The only thing
 // faked is the network socket (supertest binds the app to an ephemeral port).
 const RESERVATIONS = '/api/v1/reservations';
+
+// Every reservation route requires a bearer token (Lab 10). Requests act as the user whose data
+// they touch: the body's userId, the listed :userId, or the reservation's owner. Confirming is
+// staff-only, so those requests use an ADMIN token.
+const ADMIN = 'staff-1';
 
 interface BookingOptions {
   resourceId: string;
@@ -32,11 +38,18 @@ function bookingPayload({
 }
 
 async function postBooking(options: BookingOptions): Promise<request.Response> {
-  return request(app).post(RESERVATIONS).send(bookingPayload(options));
+  return request(app)
+    .post(RESERVATIONS)
+    .set('Authorization', bearer(options.userId ?? 'alice'))
+    .send(bookingPayload(options));
 }
 
 async function postRaw(raw: string, contentType = 'application/json'): Promise<request.Response> {
-  return request(app).post(RESERVATIONS).set('Content-Type', contentType).send(raw);
+  return request(app)
+    .post(RESERVATIONS)
+    .set('Authorization', bearer('alice'))
+    .set('Content-Type', contentType)
+    .send(raw);
 }
 
 describe('POST /api/v1/reservations', () => {
@@ -62,7 +75,9 @@ describe('POST /api/v1/reservations', () => {
       const resource = await createResource();
       const created = await postBooking({ resourceId: resource.id });
 
-      const listed = await request(app).get(`${RESERVATIONS}/user/alice`);
+      const listed = await request(app)
+        .get(`${RESERVATIONS}/user/alice`)
+        .set('Authorization', bearer('alice'));
 
       expect(listed.status).toBe(200);
       expect(listed.body).toEqual([created.body]);
@@ -71,12 +86,15 @@ describe('POST /api/v1/reservations', () => {
     it('normalises an offset timestamp to UTC in the response', async () => {
       const resource = await createResource();
 
-      const response = await request(app).post(RESERVATIONS).send({
-        resourceId: resource.id,
-        userId: 'alice',
-        startTime: '2099-06-01T11:00:00+02:00',
-        endTime: '2099-06-01T12:00:00+02:00',
-      });
+      const response = await request(app)
+        .post(RESERVATIONS)
+        .set('Authorization', bearer('alice'))
+        .send({
+          resourceId: resource.id,
+          userId: 'alice',
+          startTime: '2099-06-01T11:00:00+02:00',
+          endTime: '2099-06-01T12:00:00+02:00',
+        });
 
       expect(response.status).toBe(201);
       expect(bodyRecord(response.body).startTime).toBe('2099-06-01T09:00:00.000Z');
@@ -85,12 +103,15 @@ describe('POST /api/v1/reservations', () => {
     it('accepts a leap-day timestamp that exists (2096-02-29)', async () => {
       const resource = await createResource();
 
-      const response = await request(app).post(RESERVATIONS).send({
-        resourceId: resource.id,
-        userId: 'alice',
-        startTime: '2096-02-29T09:00:00Z',
-        endTime: '2096-02-29T10:00:00Z',
-      });
+      const response = await request(app)
+        .post(RESERVATIONS)
+        .set('Authorization', bearer('alice'))
+        .send({
+          resourceId: resource.id,
+          userId: 'alice',
+          startTime: '2096-02-29T09:00:00Z',
+          endTime: '2096-02-29T10:00:00Z',
+        });
 
       expect(response.status).toBe(201);
     });
@@ -161,7 +182,9 @@ describe('POST /api/v1/reservations', () => {
     it('frees the slot again after the first reservation is cancelled', async () => {
       const resource = await createResource();
       const first = await postBooking({ resourceId: resource.id });
-      await request(app).patch(`${RESERVATIONS}/${bodyId(first.body)}/cancel`);
+      await request(app)
+        .patch(`${RESERVATIONS}/${bodyId(first.body)}/cancel`)
+        .set('Authorization', bearer('alice'));
 
       const second = await postBooking({ resourceId: resource.id, userId: 'bob' });
 
@@ -182,7 +205,9 @@ describe('POST /api/v1/reservations', () => {
       expect(statuses.filter((status) => status === 409)).toHaveLength(14);
       const stored = await Promise.all(
         Array.from({ length: 15 }, (_, index) =>
-          request(app).get(`${RESERVATIONS}/user/user-${String(index)}`),
+          request(app)
+            .get(`${RESERVATIONS}/user/user-${String(index)}`)
+            .set('Authorization', bearer(`user-${String(index)}`)),
         ),
       );
       expect(stored.flatMap((response) => response.body as unknown[])).toHaveLength(1);
@@ -238,10 +263,16 @@ describe('POST /api/v1/reservations', () => {
       'rejects a payload missing %s',
       async (field) => {
         const resource = await createResource();
-        const payload: Record<string, unknown> = { ...bookingPayload({ resourceId: resource.id }) };
-        delete payload[field];
+        const payload = Object.fromEntries(
+          Object.entries(bookingPayload({ resourceId: resource.id })).filter(
+            ([key]) => key !== field,
+          ),
+        );
 
-        const response = await request(app).post(RESERVATIONS).send(payload);
+        const response = await request(app)
+          .post(RESERVATIONS)
+          .set('Authorization', bearer('alice'))
+          .send(payload);
 
         expect(response.status).toBe(400);
         expect(bodyRecord(response.body).code).toBe('VALIDATION_ERROR');
@@ -253,6 +284,7 @@ describe('POST /api/v1/reservations', () => {
 
       const response = await request(app)
         .post(RESERVATIONS)
+        .set('Authorization', bearer('alice'))
         .send({ ...bookingPayload({ resourceId: resource.id }), status: 'PENDING' });
 
       expect(response.status).toBe(400);
@@ -263,6 +295,7 @@ describe('POST /api/v1/reservations', () => {
 
       const response = await request(app)
         .post(`${RESERVATIONS}?force=true`)
+        .set('Authorization', bearer('alice'))
         .send(bookingPayload({ resourceId: resource.id }));
 
       expect(response.status).toBe(400);
@@ -300,6 +333,7 @@ describe('POST /api/v1/reservations', () => {
 
       const response = await request(app)
         .post(RESERVATIONS)
+        .set('Authorization', bearer('alice'))
         .send({ ...bookingPayload({ resourceId: resource.id }), startTime });
 
       expect(response.status).toBe(400);
@@ -316,7 +350,7 @@ describe('POST /api/v1/reservations', () => {
     });
 
     it('returns 415 when no Content-Type is sent at all', async () => {
-      const response = await request(app).post(RESERVATIONS);
+      const response = await request(app).post(RESERVATIONS).set('Authorization', bearer('alice'));
 
       expect(response.status).toBe(415);
     });
@@ -345,6 +379,7 @@ describe('POST /api/v1/reservations', () => {
     it('returns 415 for a compressed body because inflation is disabled', async () => {
       const response = await request(app)
         .post(RESERVATIONS)
+        .set('Authorization', bearer('alice'))
         .set('Content-Type', 'application/json')
         .set('Content-Encoding', 'gzip')
         .send('{}');
@@ -356,7 +391,9 @@ describe('POST /api/v1/reservations', () => {
 
 describe('GET /api/v1/reservations/user/:userId', () => {
   it('returns 200 and an empty array for a user with no reservations', async () => {
-    const response = await request(app).get(`${RESERVATIONS}/user/nobody`);
+    const response = await request(app)
+      .get(`${RESERVATIONS}/user/nobody`)
+      .set('Authorization', bearer('nobody'));
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual([]);
@@ -372,8 +409,12 @@ describe('GET /api/v1/reservations/user/:userId', () => {
       status: 'PENDING',
     });
 
-    const pending = await request(app).get(`${RESERVATIONS}/user/alice?status=PENDING`);
-    const confirmed = await request(app).get(`${RESERVATIONS}/user/alice?status=CONFIRMED`);
+    const pending = await request(app)
+      .get(`${RESERVATIONS}/user/alice?status=PENDING`)
+      .set('Authorization', bearer('alice'));
+    const confirmed = await request(app)
+      .get(`${RESERVATIONS}/user/alice?status=CONFIRMED`)
+      .set('Authorization', bearer('alice'));
 
     expect((pending.body as unknown[]).length).toBe(1);
     expect(bodyRecord((pending.body as unknown[])[0]).status).toBe('PENDING');
@@ -383,7 +424,9 @@ describe('GET /api/v1/reservations/user/:userId', () => {
   it.each(['status=DONE', 'status=confirmed', 'status=', 'status=PENDING&status=CONFIRMED'])(
     'returns 400 for invalid query %s',
     async (query) => {
-      const response = await request(app).get(`${RESERVATIONS}/user/alice?${query}`);
+      const response = await request(app)
+        .get(`${RESERVATIONS}/user/alice?${query}`)
+        .set('Authorization', bearer('alice'));
 
       expect(response.status).toBe(400);
       expect(bodyRecord(response.body).code).toBe('VALIDATION_ERROR');
@@ -391,13 +434,18 @@ describe('GET /api/v1/reservations/user/:userId', () => {
   );
 
   it('returns 400 for an unsupported query parameter', async () => {
-    const response = await request(app).get(`${RESERVATIONS}/user/alice?limit=5`);
+    const response = await request(app)
+      .get(`${RESERVATIONS}/user/alice?limit=5`)
+      .set('Authorization', bearer('alice'));
 
     expect(response.status).toBe(400);
   });
 
   it('returns 400 for a userId that is not a valid identifier', async () => {
-    const response = await request(app).get(`${RESERVATIONS}/user/${'a'.repeat(65)}`);
+    // No token can carry an invalid subject, so an ADMIN (allowed to list any user) asks.
+    const response = await request(app)
+      .get(`${RESERVATIONS}/user/${'a'.repeat(65)}`)
+      .set('Authorization', bearer(ADMIN, 'ADMIN'));
 
     expect(response.status).toBe(400);
   });
@@ -408,7 +456,9 @@ describe('PATCH /api/v1/reservations/:id/(confirm|cancel)', () => {
     const resource = await createResource();
     const created = await postBooking({ resourceId: resource.id });
 
-    const response = await request(app).patch(`${RESERVATIONS}/${bodyId(created.body)}/cancel`);
+    const response = await request(app)
+      .patch(`${RESERVATIONS}/${bodyId(created.body)}/cancel`)
+      .set('Authorization', bearer('alice'));
 
     expect(response.status).toBe(200);
     expect(bodyRecord(response.body).status).toBe('CANCELLED');
@@ -418,7 +468,9 @@ describe('PATCH /api/v1/reservations/:id/(confirm|cancel)', () => {
     const resource = await createResource();
     const pending = await seedReservation(resource.id);
 
-    const response = await request(app).patch(`${RESERVATIONS}/${pending.id}/confirm`);
+    const response = await request(app)
+      .patch(`${RESERVATIONS}/${pending.id}/confirm`)
+      .set('Authorization', bearer(ADMIN, 'ADMIN'));
 
     expect(response.status).toBe(200);
     expect(bodyRecord(response.body).status).toBe('CONFIRMED');
@@ -428,9 +480,9 @@ describe('PATCH /api/v1/reservations/:id/(confirm|cancel)', () => {
     const resource = await createResource();
     const created = await postBooking({ resourceId: resource.id });
     const url = `${RESERVATIONS}/${bodyId(created.body)}/cancel`;
-    await request(app).patch(url);
+    await request(app).patch(url).set('Authorization', bearer('alice'));
 
-    const second = await request(app).patch(url);
+    const second = await request(app).patch(url).set('Authorization', bearer('alice'));
 
     expect(second.status).toBe(409);
     expect(second.body).toEqual({
@@ -443,7 +495,9 @@ describe('PATCH /api/v1/reservations/:id/(confirm|cancel)', () => {
     const resource = await createResource();
     const created = await postBooking({ resourceId: resource.id });
 
-    const response = await request(app).patch(`${RESERVATIONS}/${bodyId(created.body)}/confirm`);
+    const response = await request(app)
+      .patch(`${RESERVATIONS}/${bodyId(created.body)}/confirm`)
+      .set('Authorization', bearer(ADMIN, 'ADMIN'));
 
     expect(response.status).toBe(409);
     expect(response.body).toEqual({
@@ -453,21 +507,27 @@ describe('PATCH /api/v1/reservations/:id/(confirm|cancel)', () => {
   });
 
   it('returns 404 RESERVATION_NOT_FOUND for an absent id', async () => {
-    const response = await request(app).patch(`${RESERVATIONS}/${absentId()}/cancel`);
+    const response = await request(app)
+      .patch(`${RESERVATIONS}/${absentId()}/cancel`)
+      .set('Authorization', bearer('alice'));
 
     expect(response.status).toBe(404);
     expect(bodyRecord(response.body).code).toBe('RESERVATION_NOT_FOUND');
   });
 
   it('returns 404 for a malformed id', async () => {
-    const response = await request(app).patch(`${RESERVATIONS}/not-an-id/confirm`);
+    const response = await request(app)
+      .patch(`${RESERVATIONS}/not-an-id/confirm`)
+      .set('Authorization', bearer(ADMIN, 'ADMIN'));
 
     expect(response.status).toBe(404);
     expect(bodyRecord(response.body).code).toBe('RESERVATION_NOT_FOUND');
   });
 
   it('returns 400 when query parameters are supplied', async () => {
-    const response = await request(app).patch(`${RESERVATIONS}/${absentId()}/cancel?force=1`);
+    const response = await request(app)
+      .patch(`${RESERVATIONS}/${absentId()}/cancel?force=1`)
+      .set('Authorization', bearer('alice'));
 
     expect(response.status).toBe(400);
   });
@@ -491,7 +551,9 @@ describe('routing fallbacks', () => {
   });
 
   it('returns 400 for a malformed percent-encoded path instead of crashing', async () => {
-    const response = await request(app).get(`${RESERVATIONS}/user/%E0%A4%A`);
+    const response = await request(app)
+      .get(`${RESERVATIONS}/user/%E0%A4%A`)
+      .set('Authorization', bearer('alice'));
 
     expect(response.status).toBe(400);
     expect(bodyRecord(response.body).code).toBe('VALIDATION_ERROR');

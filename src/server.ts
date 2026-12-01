@@ -1,5 +1,6 @@
 import type { Server } from 'node:http';
 import { app, connectDatabase, disconnectDatabase } from './app';
+import { loadAuthConfig } from './config/auth';
 import { loadConfig } from './config/environment';
 
 function describeError(error: unknown): string {
@@ -21,6 +22,8 @@ function shutdown(server: Server): void {
 
 async function start(): Promise<void> {
   const config = loadConfig(process.env);
+  // Validated at startup so a missing JWT_SECRET stops the server instead of failing each request.
+  loadAuthConfig(process.env);
   // Connect first so the server never accepts requests it cannot persist.
   await connectDatabase(config.database);
 

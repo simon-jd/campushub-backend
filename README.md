@@ -8,18 +8,23 @@ behind an isolated Routes → Controllers → Services → Models architecture.
 
 - Node.js `>=24.21.0`, npm `>=11.19.1`, and a reachable MongoDB server (local default `mongodb://127.0.0.1:27017`).
 - Run `npm ci` in this directory.
-- Copy `.env-example` to `.env` if `.env` does not already exist, then adjust values if needed.
+- Copy `.env-example` to `.env` if `.env` does not already exist, then set `JWT_SECRET` (at least 32 characters) and
+  `DEMO_USER_PASSWORD` (12–128 characters). The server refuses to start without `JWT_SECRET`.
 - Start MongoDB, for example `brew services start mongodb/brew/mongodb-community`.
-- Run `npm run seed` once to load the sample resource catalog.
+- Run `npm run seed` once to load the sample resource catalog and the demo accounts `student-a`, `student-b`,
+  `user-456` (STUDENT) and `admin` (ADMIN), all using `DEMO_USER_PASSWORD`.
 - Run `npm run dev`, or `npm run build` followed by `npm start`.
 
-| Variable          | Default                     | Purpose                                                      |
-| ----------------- | --------------------------- | ------------------------------------------------------------ |
-| `PORT`            | `3000`                      | HTTP port on `127.0.0.1`; integer from 1 to 65535            |
-| `MONGODB_URI`     | `mongodb://127.0.0.1:27017` | MongoDB connection string (`mongodb://` or `mongodb+srv://`) |
-| `MONGODB_DB_NAME` | `campushub`                 | Database name; overrides any database path in the URI        |
+| Variable             | Default                     | Purpose                                                      |
+| -------------------- | --------------------------- | ------------------------------------------------------------ |
+| `PORT`               | `3000`                      | HTTP port on `127.0.0.1`; integer from 1 to 65535            |
+| `MONGODB_URI`        | `mongodb://127.0.0.1:27017` | MongoDB connection string (`mongodb://` or `mongodb+srv://`) |
+| `MONGODB_DB_NAME`    | `campushub`                 | Database name; overrides any database path in the URI        |
+| `JWT_SECRET`         | none (required)             | HS256 signing key for bearer tokens, at least 32 characters  |
+| `JWT_TTL_SECONDS`    | `3600`                      | Token lifetime, 60 to 86400 seconds                          |
+| `DEMO_USER_PASSWORD` | none (seed only)            | Password for the seeded demo accounts, 12 to 128 characters  |
 
-All environment variables are read and validated only in [src/config/environment.ts](src/config/environment.ts).
+All environment variables are read and validated only in [src/config/](src/config/) (`environment.ts`, `auth.ts`, `autoHeal.ts`).
 The server connects to MongoDB **before** it listens; if the database is unreachable it exits with an error after 5 seconds.
 Stop the development watcher with Ctrl+C, which closes the HTTP server and the database connection.
 
@@ -66,10 +71,25 @@ so manual requests stay copyable, and reseeding never changes an existing ID.
 | `000000000000000000000103` | Computer Lab 201 | LAB       | Yes                     |
 | `000000000000000000000104` | Study Room 304   | ROOM      | No                      |
 
+### Authentication (Lab 10)
+
+Every `/reservations*` route needs a bearer token; `/health` and `/resources` stay public. Sign in as a seeded user:
+
+```sh
+TOKEN=$(curl -s -X POST 'http://127.0.0.1:3000/api/v1/auth/login' \
+  -H 'Content-Type: application/json' \
+  -d "{\"userId\":\"user-456\",\"password\":\"$DEMO_USER_PASSWORD\"}" | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
+```
+
+A student may book, list, and cancel only their own reservations (`403 FORBIDDEN`, or `404` for another user's
+reservation id). Only `admin` may confirm. Missing, forged, or expired tokens return `401 UNAUTHORIZED`. See
+[docs/security-audit.md](docs/security-audit.md).
+
 ### Reservations
 
 ```sh
 curl -i -X POST 'http://127.0.0.1:3000/api/v1/reservations' \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{
     "resourceId": "000000000000000000000101",
@@ -91,14 +111,15 @@ Repeating it returns `409`:
 ```
 
 ```sh
-curl -i 'http://127.0.0.1:3000/api/v1/reservations/user/user-456'
+curl -i -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:3000/api/v1/reservations/user/user-456'
 ```
 
 ### Status transitions
 
 ```sh
-curl -i -X PATCH 'http://127.0.0.1:3000/api/v1/reservations/<id>/cancel'
-curl -i -X PATCH 'http://127.0.0.1:3000/api/v1/reservations/000000000000000000000201/confirm'
+curl -i -X PATCH -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:3000/api/v1/reservations/<id>/cancel'
+# confirm requires a token for the admin account
+curl -i -X PATCH -H "Authorization: Bearer $ADMIN_TOKEN" 'http://127.0.0.1:3000/api/v1/reservations/000000000000000000000201/confirm'
 ```
 
 Both routes take no request body and return `200` with the updated reservation.

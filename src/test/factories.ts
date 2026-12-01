@@ -1,7 +1,9 @@
 import { Types } from 'mongoose';
+import type { SeedUser } from '../interfaces/auth.interface';
+import { seedUsers } from '../services/auth.service';
 import { seedReservations } from '../services/reservation.service';
 import { seedResources } from '../services/resource.service';
-import type { Reservation, Resource } from '../types/reservation';
+import type { AuthenticatedUser, Reservation, Resource } from '../types/reservation';
 import { isRecord } from '../validation/reservation.validation';
 
 // Test data goes through the Services' own seed functions, so suites outside src/services never
@@ -41,6 +43,13 @@ export async function seedReservation(
   ]);
   if (reservation === undefined) throw new Error('seedReservations returned nothing');
   return reservation;
+}
+
+// Users are created through the auth Service, which stores only a scrypt hash of the password.
+export async function createUser(user: SeedUser): Promise<AuthenticatedUser> {
+  const [created] = await seedUsers([user]);
+  if (created === undefined) throw new Error('seedUsers returned nothing');
+  return created;
 }
 
 // A valid ObjectId that no document uses, for "does not exist" lookups.

@@ -7,19 +7,35 @@ import { ResourceModel } from '../models/Resource.model';
 import { UserModel } from '../models/User.model';
 
 test('Mongoose schemas validate without a database', async (context: TestContext): Promise<void> => {
-  await context.test('User requires a valid ID and a non-blank name', async (): Promise<void> => {
-    await assert.doesNotReject(
-      new UserModel({ id: 'user-456', name: 'Example Student' }).validate(),
-    );
-    for (const data of [
-      {},
-      { id: ' ', name: 'A' },
-      { id: 'user-456', name: ' ' },
-      { id: 'user-456', name: 12 },
-    ]) {
-      await assert.rejects(new UserModel(data).validate());
-    }
-  });
+  await context.test(
+    'User requires a valid ID, a non-blank name, a role and a password hash',
+    async (): Promise<void> => {
+      // Lab 10 added role and passwordHash as required stored fields.
+      const valid = {
+        id: 'user-456',
+        name: 'Example Student',
+        role: 'STUDENT',
+        passwordHash: 'scrypt:00:00',
+      };
+      await assert.doesNotReject(new UserModel(valid).validate());
+      await assert.doesNotReject(new UserModel({ ...valid, role: 'ADMIN' }).validate());
+      for (const data of [
+        {},
+        { ...valid, id: ' ' },
+        { ...valid, name: ' ' },
+        { ...valid, name: 12 },
+        { id: valid.id, name: valid.name, passwordHash: valid.passwordHash },
+        { ...valid, role: 'student' },
+        { ...valid, role: 'SUPERUSER' },
+        { id: valid.id, name: valid.name, role: valid.role },
+        { ...valid, passwordHash: 42 },
+      ]) {
+        await assert.rejects(new UserModel(data).validate());
+      }
+      // A plain password is not a stored path, so it can never be persisted by mistake.
+      assert.throws((): unknown => new UserModel({ ...valid, password: 'hunter2hunter2' }));
+    },
+  );
 
   await context.test(
     'Resource requires the domain enum, location and a boolean',

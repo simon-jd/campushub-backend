@@ -2,6 +2,7 @@ import request from 'supertest';
 import { app } from '../../app';
 import * as reservationService from '../../services/reservation.service';
 import * as resourceService from '../../services/resource.service';
+import { bearer } from '../../test/auth';
 import { absentId, at, bodyRecord, HOUR } from '../../test/factories';
 
 // Controllers promise that an unexpected Service failure becomes a generic 500 INTERNAL_ERROR
@@ -19,6 +20,7 @@ describe('unexpected Service failures', () => {
 
     const response = await request(app)
       .post('/api/v1/reservations')
+      .set('Authorization', bearer('alice'))
       .send({ resourceId: absentId(), userId: 'alice', startTime: at(0), endTime: at(HOUR) });
 
     expect(response.status).toBe(500);
@@ -32,7 +34,9 @@ describe('unexpected Service failures', () => {
   it('maps a failing listUserReservations to 500', async () => {
     jest.spyOn(reservationService, 'listUserReservations').mockRejectedValue(new Error('boom'));
 
-    const response = await request(app).get('/api/v1/reservations/user/alice');
+    const response = await request(app)
+      .get('/api/v1/reservations/user/alice')
+      .set('Authorization', bearer('alice'));
 
     expect(response.status).toBe(500);
     expect(bodyRecord(response.body).code).toBe('INTERNAL_ERROR');
@@ -41,7 +45,9 @@ describe('unexpected Service failures', () => {
   it('maps a failing updateReservationStatus to 500', async () => {
     jest.spyOn(reservationService, 'updateReservationStatus').mockRejectedValue(new Error('boom'));
 
-    const response = await request(app).patch(`/api/v1/reservations/${absentId()}/cancel`);
+    const response = await request(app)
+      .patch(`/api/v1/reservations/${absentId()}/cancel`)
+      .set('Authorization', bearer('alice'));
 
     expect(response.status).toBe(500);
     expect(bodyRecord(response.body).code).toBe('INTERNAL_ERROR');

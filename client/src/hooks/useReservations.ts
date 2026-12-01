@@ -4,7 +4,6 @@ import {
   createReservation,
   describeApiError,
   fetchUserReservations,
-  isStudentId,
   type CreateReservationDTO,
   type Reservation,
 } from '../api/campushubApi';
@@ -18,7 +17,7 @@ export interface ReservationsState {
 }
 
 interface ReservationQuery {
-  userId: string;
+  userId: string | null;
   version: number;
 }
 
@@ -28,18 +27,20 @@ interface ReservationResult {
   error: string | null;
 }
 
-export function useReservations(userId: string): ReservationsState {
+// userId is the signed-in user, or null while signed out (nothing is fetched then).
+export function useReservations(userId: string | null): ReservationsState {
   const [version, setVersion] = useState(0);
   // Each identity change or refresh gets a distinct query, including A -> B -> A.
   const query = useMemo<ReservationQuery>(() => ({ userId, version }), [userId, version]);
   const [result, setResult] = useState<ReservationResult | null>(null);
 
   useEffect(() => {
-    if (!isStudentId(query.userId)) {
+    const { userId: queryUserId } = query;
+    if (queryUserId === null) {
       return;
     }
     let active = true;
-    fetchUserReservations(query.userId)
+    fetchUserReservations(queryUserId)
       .then((reservations: Reservation[]) => {
         if (active) {
           setResult({ query, reservations, error: null });
@@ -82,7 +83,7 @@ export function useReservations(userId: string): ReservationsState {
   const current = result?.query === query ? result : null;
   return {
     reservations: current?.reservations ?? [],
-    isLoading: isStudentId(userId) && current === null,
+    isLoading: userId !== null && current === null,
     error: current?.error ?? null,
     book,
     cancel,

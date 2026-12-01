@@ -61,6 +61,39 @@ jobs:
           echo "Jest failed; see test-results.log"
           exit 1
 
+  # Lab 10: dependency scan. Fails the workflow on any high or critical advisory (moderate and low
+  # findings are reported in the log only). Static security rules (eslint-plugin-security) already
+  # run as errors in the Lint step of the test job.
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install pinned npm
+        run: npm install -g npm@11.20.0
+
+      - run: npm ci
+
+      - name: npm audit (fail on high or critical)
+        shell: bash
+        run: |
+          set -o pipefail
+          npm audit --audit-level=high 2>&1 | tee npm-audit.log
+
+      - name: Upload audit log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit
+          path: npm-audit.log
+          retention-days: 7
+
   auto-fix:
     needs: test
     # Runs only when Jest failed. Skipped for fork PRs (no secrets, read-only token) and for the

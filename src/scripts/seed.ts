@@ -1,5 +1,8 @@
 import { connectDatabase, disconnectDatabase } from '../app';
+import { loadSeedAuthConfig } from '../config/auth';
 import { loadConfig } from '../config/environment';
+import type { SeedUser } from '../interfaces/auth.interface';
+import { seedUsers } from '../services/auth.service';
 import { seedReservations } from '../services/reservation.service';
 import { seedResources } from '../services/resource.service';
 import type { Reservation, Resource } from '../types/reservation';
@@ -50,10 +53,25 @@ const sampleReservations: readonly Reservation[] = [
   },
 ];
 
+// Demo accounts for the Lab 10 login flow. They share DEMO_USER_PASSWORD from the local .env, so
+// no credential is committed. user-456 owns the PENDING sample reservation below.
+function demoUsers(password: string): SeedUser[] {
+  return [
+    { id: 'user-456', name: 'Demo Student', role: 'STUDENT', password },
+    { id: 'student-a', name: 'Student A', role: 'STUDENT', password },
+    { id: 'student-b', name: 'Student B', role: 'STUDENT', password },
+    { id: 'admin', name: 'CampusHub Admin', role: 'ADMIN', password },
+  ];
+}
+
 async function seed(): Promise<void> {
   const config = loadConfig(process.env);
+  const { demoUserPassword } = loadSeedAuthConfig(process.env);
   try {
     await connectDatabase(config.database);
+    const users = await seedUsers(demoUsers(demoUserPassword));
+    console.log(`Seeded ${users.length} demo users into ${config.database.dbName}:`);
+    console.table(users);
     const resources = await seedResources(sampleResources);
     console.log(`Seeded ${resources.length} resources into ${config.database.dbName}:`);
     console.table(resources);

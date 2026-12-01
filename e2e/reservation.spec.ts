@@ -1,4 +1,12 @@
-import { expect, type Locator, type Page, type TestInfo, test } from '@playwright/test';
+import {
+  expect,
+  type APIRequestContext,
+  type Locator,
+  type Page,
+  type Response,
+  type TestInfo,
+  test,
+} from '@playwright/test';
 
 const SUCCESS_MESSAGE = 'Reservation confirmed.';
 const CONFLICT_MESSAGE = 'This resource is already reserved for the selected time window.';
@@ -7,46 +15,74 @@ const CONFLICT_MESSAGE = 'This resource is already reserved for the selected tim
 const ROOM_FILTER = 'Study Rooms';
 const EQUIPMENT_FILTER = 'Equipment';
 
+// Seeded by `npm run seed` (see e2e/global-setup.ts); both are STUDENT accounts.
+const FIRST_STUDENT = 'student-a';
+const SECOND_STUDENT = 'student-b';
+
+// Cleanup talks to the API directly so it still runs when a UI step has failed.
+const API_URL = 'http://127.0.0.1:3000/api/v1';
+
+interface CreatedReservation {
+  id: string;
+  userId: string;
+}
+
+// Reservations this test created, cancelled in afterEach so seeded accounts do not
+// accumulate bookings across runs.
+let created: CreatedReservation[] = [];
+
 test.describe('Campus Resource Reservation Engine', () => {
+  test.beforeEach(() => {
+    created = [];
+  });
+
+  test.afterEach(async ({ request }) => {
+    await cancelCreated(request, created);
+  });
+
   test('student successfully reserves an available study room', async ({ page }, testInfo) => {
     const day = openDay(testInfo, 0);
-    const studentId = studentIdFor(testInfo, 'room');
+    const start = atTime(day, 10, 0);
+    const end = atTime(day, 11, 0);
 
     await openHome(page);
-    await chooseStudent(page, studentId);
+    await signIn(page, FIRST_STUDENT);
     await filterResources(page, ROOM_FILTER);
     await selectResource(page, 'Study Room 302');
-    await submitReservation(page, atTime(day, 10, 0), atTime(day, 11, 0));
+    const response = await submitReservation(page, start, end);
 
+    expect(response.status()).toBe(201);
     await expect(page.getByRole('status')).toHaveText(SUCCESS_MESSAGE);
-    const booking = myBookings(page).getByRole('listitem').filter({ hasText: 'Study Room 302' });
+    // Earlier runs may have left other bookings for this seeded user, so look only at this window.
+    const booking = (await bookingsInWindow(page, start, end)).filter({
+      hasText: 'Study Room 302',
+    });
     await expect(booking).toHaveCount(1);
     await expect(booking).toContainText('CONFIRMED');
   });
 
   test('student receives a conflict alert on double-booking', async ({ page }, testInfo) => {
     const day = openDay(testInfo, 1);
-    const firstStudent = studentIdFor(testInfo, 'printer');
-    const secondStudent = studentIdFor(testInfo, 'other');
     const start = atTime(day, 14, 0);
     const end = atTime(day, 15, 0);
 
     await openHome(page);
-    await chooseStudent(page, firstStudent);
+    await signIn(page, FIRST_STUDENT);
     await filterResources(page, EQUIPMENT_FILTER);
     await selectResource(page, '3D Printer A');
-    await submitReservation(page, start, end);
+    const first = await submitReservation(page, start, end);
+    expect(first.status()).toBe(201);
     await expect(page.getByRole('status')).toHaveText(SUCCESS_MESSAGE);
 
-    await chooseStudent(page, secondStudent);
+    await signOut(page);
+    await signIn(page, SECOND_STUDENT);
     await selectResource(page, '3D Printer A');
-    await submitReservation(page, start, end);
+    const second = await submitReservation(page, start, end);
 
+    expect(second.status()).toBe(409);
     await expect(page.getByRole('alert')).toHaveText(CONFLICT_MESSAGE);
     await expect(page.getByRole('status')).toHaveCount(0);
-    const bookings = myBookings(page);
-    await expect(bookings.getByText('No active reservations.')).toBeVisible();
-    await expect(bookings.getByText('3D Printer A')).toHaveCount(0);
+    await expect(await bookingsInWindow(page, start, end)).toHaveCount(0);
   });
 });
 
@@ -56,17 +92,41 @@ async function openHome(page: Page): Promise<void> {
   await expect(page.getByRole('button', { name: /Study Room 302/ })).toBeVisible();
 }
 
-async function chooseStudent(page: Page, studentId: string): Promise<void> {
+function demoPassword(): string {
+  const password = process.env.DEMO_USER_PASSWORD;
+  if (!password) {
+    throw new Error(
+      'DEMO_USER_PASSWORD is not set. Export the password the demo accounts were seeded with.',
+    );
+  }
+  return password;
+}
+
+async function signIn(page: Page, userId: string): Promise<void> {
+  const form = page.getByRole('form', { name: 'Sign in' });
   const loaded = page.waitForResponse((response) => {
     return (
       response.request().method() === 'GET' &&
       response.ok() &&
-      response.url().includes(`/reservations/user/${studentId}`)
+      response.url().includes(`/reservations/user/${userId}`)
     );
   });
-  await page.getByLabel('Student ID').fill(studentId);
+  await form.getByLabel('User ID').fill(userId);
+  await form.getByLabel('Password').fill(demoPassword());
+  await form.getByRole('button', { name: 'Sign in' }).click();
   await loaded;
+  await expect(page.getByRole('region', { name: 'Account' })).toContainText(userId);
   await expect(myBookings(page).getByText('Loading reservations...')).toHaveCount(0);
+}
+
+async function signOut(page: Page): Promise<void> {
+  await page
+    .getByRole('region', { name: 'Account' })
+    .getByRole('button', {
+      name: 'Sign out',
+    })
+    .click();
+  await expect(page.getByRole('form', { name: 'Sign in' })).toBeVisible();
 }
 
 async function filterResources(page: Page, filterName: string): Promise<void> {
@@ -82,14 +142,81 @@ async function selectResource(page: Page, resourceName: string): Promise<void> {
   await expect(page.getByText(`Selected: ${resourceName}`)).toBeVisible();
 }
 
-async function submitReservation(page: Page, start: string, end: string): Promise<void> {
+// Returns the API response so the test can assert it and record the booking for cleanup.
+async function submitReservation(page: Page, start: string, end: string): Promise<Response> {
   await fillDateTime(page.getByLabel('Start'), start);
   await fillDateTime(page.getByLabel('End'), end);
+  const responded = page.waitForResponse((response) => {
+    return (
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/reservations')
+    );
+  });
   await page.getByRole('button', { name: 'Book resource' }).click();
+  const response = await responded;
+  if (response.status() === 201) {
+    const body: unknown = await response.json();
+    created.push(parseCreated(body));
+  }
+  return response;
+}
+
+function parseCreated(body: unknown): CreatedReservation {
+  if (typeof body === 'object' && body !== null && 'id' in body && 'userId' in body) {
+    const { id, userId } = body;
+    if (typeof id === 'string' && typeof userId === 'string') {
+      return { id, userId };
+    }
+  }
+  throw new Error('POST /reservations returned an unexpected body.');
 }
 
 function myBookings(page: Page): Locator {
   return page.getByRole('region', { name: 'My Bookings' });
+}
+
+// The list renders each window with the browser's toLocaleString, so format it in the page.
+async function bookingsInWindow(page: Page, start: string, end: string): Promise<Locator> {
+  const label = await page.evaluate(
+    ([from, to]: [string, string]): string =>
+      `${new Date(from).toLocaleString()} – ${new Date(to).toLocaleString()}`,
+    [start, end] as [string, string],
+  );
+  return myBookings(page).getByRole('listitem').filter({ hasText: label });
+}
+
+async function cancelCreated(
+  request: APIRequestContext,
+  reservations: readonly CreatedReservation[],
+): Promise<void> {
+  const tokens = new Map<string, string>();
+  for (const reservation of reservations) {
+    let token = tokens.get(reservation.userId);
+    if (token === undefined) {
+      token = await apiLogin(request, reservation.userId);
+      tokens.set(reservation.userId, token);
+    }
+    const response = await request.patch(`${API_URL}/reservations/${reservation.id}/cancel`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    // 409 means it is already cancelled, which is the state cleanup wants.
+    expect([200, 409], `cancel ${reservation.id}`).toContain(response.status());
+  }
+}
+
+async function apiLogin(request: APIRequestContext, userId: string): Promise<string> {
+  const response = await request.post(`${API_URL}/auth/login`, {
+    data: { userId, password: demoPassword() },
+  });
+  expect(response.status(), `login ${userId} for cleanup`).toBe(200);
+  const body: unknown = await response.json();
+  if (typeof body === 'object' && body !== null && 'token' in body) {
+    const { token } = body;
+    if (typeof token === 'string') {
+      return token;
+    }
+  }
+  throw new Error('POST /auth/login returned an unexpected body.');
 }
 
 async function fillDateTime(field: Locator, value: string): Promise<void> {
@@ -114,7 +241,7 @@ async function fillDateTime(field: Locator, value: string): Promise<void> {
 }
 
 // Each project and scenario gets its own calendar day so reruns and cross-browser
-// projects do not collide on a shared development database. The clock times stay
+// projects do not collide on a shared database, even if an interrupted run skipped cleanup. The clock times stay
 // 10:00 AM and 2:00 PM, matching the Gherkin scenarios.
 function openDay(testInfo: TestInfo, scenario: number): Date {
   const projectShift = [...testInfo.project.name].reduce(
@@ -131,12 +258,6 @@ function openDay(testInfo: TestInfo, scenario: number): Date {
 function atTime(day: Date, hours: number, minutes: number): string {
   const pad = (value: number): string => String(value).padStart(2, '0');
   return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}T${pad(hours)}:${pad(minutes)}`;
-}
-
-function studentIdFor(testInfo: TestInfo, role: string): string {
-  // A new id each run keeps "My Bookings" limited to the reservation this test creates.
-  const stamp = Math.floor(Date.now()).toString(36);
-  return `e2e-${testInfo.project.name}-${role}-${stamp}`;
 }
 
 function resourceNamePattern(resourceName: string): RegExp {

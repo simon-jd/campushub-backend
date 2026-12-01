@@ -7,6 +7,7 @@ import { app, connectDatabase, disconnectDatabase } from '../app';
 import { loadConfig } from '../config/environment';
 import { seedReservations } from '../services/reservation.service';
 import { seedResources } from '../services/resource.service';
+import { bearer, bearerFor, TEST_ADMIN_ID } from '../test/auth';
 import type { Reservation, Resource } from '../types/reservation';
 import { assertResponse, object } from './contract.helper';
 import type { HttpResult, JsonObject } from './contract.helper';
@@ -97,14 +98,17 @@ test('Lab 4 reservation engine', async (context: TestContext): Promise<void> => 
     });
   });
 
+  // Reservation routes require a bearer token (Lab 10). Creation and listing act as the user they
+  // name; status transitions pass their actor explicitly (the owner, or ADMIN to confirm).
   async function request(
     path: string,
     method: string = 'GET',
     body?: unknown,
+    authorization: string = bearerFor(path, body),
   ): Promise<HttpResult> {
     const response = await fetch(`${base}${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: authorization },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const result: HttpResult = {
@@ -120,6 +124,8 @@ test('Lab 4 reservation engine', async (context: TestContext): Promise<void> => 
     assert.ok(Array.isArray(body));
     return body.map((item: unknown): string => String(object(item).id));
   }
+
+  const admin = bearer(TEST_ADMIN_ID, 'ADMIN');
 
   const booking: JsonObject = {
     resourceId: ROOM_ID,
@@ -196,7 +202,12 @@ test('Lab 4 reservation engine', async (context: TestContext): Promise<void> => 
     assert.equal(blocked.status, 409);
     assert.equal(object(blocked.body).code, 'DOUBLE_BOOKING');
 
-    const cancelled = await request(`/reservations/${id}/cancel`, 'PATCH');
+    const cancelled = await request(
+      `/reservations/${id}/cancel`,
+      'PATCH',
+      undefined,
+      bearer('student-1'),
+    );
     assert.equal(cancelled.status, 200);
     assert.equal(object(cancelled.body).status, 'CANCELLED');
     assert.equal(object(cancelled.body).id, id);
@@ -213,17 +224,32 @@ test('Lab 4 reservation engine', async (context: TestContext): Promise<void> => 
 
   await context.test('cancellation refuses invalid targets', async (): Promise<void> => {
     // CANCELLED is terminal, so a second cancellation is a conflict rather than a silent no-op.
-    const again = await request(`/reservations/${cancelledId}/cancel`, 'PATCH');
+    const again = await request(
+      `/reservations/${cancelledId}/cancel`,
+      'PATCH',
+      undefined,
+      bearer('student-1'),
+    );
     assert.equal(again.status, 409);
     assert.equal(object(again.body).code, 'INVALID_STATE_TRANSITION');
 
     for (const id of [ABSENT_RESERVATION_ID, 'not-an-object-id', ROOM_ID]) {
-      const missing = await request(`/reservations/${id}/cancel`, 'PATCH');
+      const missing = await request(
+        `/reservations/${id}/cancel`,
+        'PATCH',
+        undefined,
+        bearer('student-1'),
+      );
       assert.equal(missing.status, 404, id);
       assert.equal(object(missing.body).code, 'RESERVATION_NOT_FOUND');
     }
 
-    const extra = await request(`/reservations/${cancelledId}/cancel?force=1`, 'PATCH');
+    const extra = await request(
+      `/reservations/${cancelledId}/cancel?force=1`,
+      'PATCH',
+      undefined,
+      bearer('student-1'),
+    );
     assert.equal(extra.status, 400);
     assert.equal(object(extra.body).code, 'VALIDATION_ERROR');
   });
@@ -231,24 +257,44 @@ test('Lab 4 reservation engine', async (context: TestContext): Promise<void> => 
   await context.test(
     'confirmation promotes a pending reservation once',
     async (): Promise<void> => {
-      const confirmed = await request(`/reservations/${PENDING_ID}/confirm`, 'PATCH');
+      const confirmed = await request(
+        `/reservations/${PENDING_ID}/confirm`,
+        'PATCH',
+        undefined,
+        admin,
+      );
       assert.equal(confirmed.status, 200);
       assert.equal(object(confirmed.body).status, 'CONFIRMED');
 
       // Confirming twice is a conflict: CONFIRMED is not a legal source for its own transition.
-      const twice = await request(`/reservations/${PENDING_ID}/confirm`, 'PATCH');
+      const twice = await request(`/reservations/${PENDING_ID}/confirm`, 'PATCH', undefined, admin);
       assert.equal(twice.status, 409);
       assert.equal(object(twice.body).code, 'INVALID_STATE_TRANSITION');
 
-      const cancelled = await request(`/reservations/${PENDING_ID}/cancel`, 'PATCH');
+      const cancelled = await request(
+        `/reservations/${PENDING_ID}/cancel`,
+        'PATCH',
+        undefined,
+        bearer('pending-user'),
+      );
       assert.equal(cancelled.status, 200);
       assert.equal(object(cancelled.body).status, 'CANCELLED');
 
       // A cancelled reservation can never be revived through confirm.
-      const revived = await request(`/reservations/${PENDING_ID}/confirm`, 'PATCH');
+      const revived = await request(
+        `/reservations/${PENDING_ID}/confirm`,
+        'PATCH',
+        undefined,
+        admin,
+      );
       assert.equal(revived.status, 409);
 
-      const missing = await request(`/reservations/${ABSENT_RESERVATION_ID}/confirm`, 'PATCH');
+      const missing = await request(
+        `/reservations/${ABSENT_RESERVATION_ID}/confirm`,
+        'PATCH',
+        undefined,
+        admin,
+      );
       assert.equal(missing.status, 404);
       assert.equal(object(missing.body).code, 'RESERVATION_NOT_FOUND');
     },
@@ -303,6 +349,56 @@ test('Lab 4 reservation engine', async (context: TestContext): Promise<void> => 
     }
   });
 
+  await context.test(
+    'transitions enforce ownership and roles (Lab 10)',
+    async (): Promise<void> => {
+      // PENDING_BLOCKER_ID belongs to pending-user and is still PENDING.
+      const studentConfirm = await request(
+        `/reservations/${PENDING_BLOCKER_ID}/confirm`,
+        'PATCH',
+        undefined,
+        bearer('pending-user'),
+      );
+      assert.equal(studentConfirm.status, 403);
+      assert.equal(object(studentConfirm.body).code, 'FORBIDDEN');
+
+      // Another student's reservation is reported as missing rather than forbidden.
+      const foreignCancel = await request(
+        `/reservations/${PENDING_BLOCKER_ID}/cancel`,
+        'PATCH',
+        undefined,
+        bearer('student-1'),
+      );
+      assert.equal(foreignCancel.status, 404);
+      assert.equal(object(foreignCancel.body).code, 'RESERVATION_NOT_FOUND');
+      assert.deepEqual(
+        ids((await request('/reservations/user/pending-user?status=PENDING')).body),
+        [PENDING_BLOCKER_ID],
+      );
+
+      const foreignList = await request(
+        '/reservations/user/pending-user',
+        'GET',
+        undefined,
+        bearer('student-1'),
+      );
+      assert.equal(foreignList.status, 403);
+      assert.equal(
+        (await request('/reservations/user/pending-user', 'GET', undefined, admin)).status,
+        200,
+      );
+
+      const anonymous = await request(
+        `/reservations/${PENDING_BLOCKER_ID}/cancel`,
+        'PATCH',
+        undefined,
+        'Bearer not-a-token',
+      );
+      assert.equal(anonymous.status, 401);
+      assert.equal(object(anonymous.body).code, 'UNAUTHORIZED');
+    },
+  );
+
   await context.test('concurrent cancellations produce one winner', async (): Promise<void> => {
     const created = await request('/reservations', 'POST', {
       ...booking,
@@ -314,7 +410,7 @@ test('Lab 4 reservation engine', async (context: TestContext): Promise<void> => 
     const id = String(object(created.body).id);
     const results = await Promise.all(
       Array.from({ length: 4 }, (): Promise<HttpResult> =>
-        request(`/reservations/${id}/cancel`, 'PATCH'),
+        request(`/reservations/${id}/cancel`, 'PATCH', undefined, bearer('race-user')),
       ),
     );
     assert.deepEqual(

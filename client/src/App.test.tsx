@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, type Reservation, type Resource } from './api/campushubApi';
+import { ApiError, type LoginResponse, type Reservation, type Resource } from './api/campushubApi';
 import App from './App';
 
 const api = vi.hoisted(() => ({
@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
   fetchUserReservations: vi.fn(),
   createReservation: vi.fn(),
   cancelReservation: vi.fn(),
+  login: vi.fn(),
+  logout: vi.fn(),
 }));
 
 vi.mock('./api/campushubApi', async () => {
@@ -19,8 +21,28 @@ vi.mock('./api/campushubApi', async () => {
     fetchUserReservations: api.fetchUserReservations,
     createReservation: api.createReservation,
     cancelReservation: api.cancelReservation,
+    login: api.login,
+    logout: api.logout,
   };
 });
+
+function sessionFor(id: string, name: string): LoginResponse {
+  return {
+    token: `token-for-${id}`,
+    tokenType: 'Bearer',
+    expiresAt: '2026-10-27T18:00:00.000Z',
+    user: { id, name, role: 'STUDENT' },
+  };
+}
+
+async function signIn(user: UserEvent, userId: string): Promise<void> {
+  const form = screen.getByRole('form', { name: 'Sign in' });
+  await user.clear(within(form).getByLabelText('User ID'));
+  await user.type(within(form).getByLabelText('User ID'), userId);
+  await user.type(within(form).getByLabelText('Password'), 'correct horse battery');
+  await user.click(within(form).getByRole('button', { name: 'Sign in' }));
+  await screen.findByRole('region', { name: 'Account' });
+}
 
 const room: Resource = {
   id: '000000000000000000000101',
@@ -53,6 +75,11 @@ describe('App', () => {
     api.fetchUserReservations.mockReset();
     api.createReservation.mockReset();
     api.cancelReservation.mockReset();
+    api.login.mockReset();
+    api.logout.mockReset();
+    api.login.mockImplementation(({ userId }: { userId: string }) =>
+      Promise.resolve(sessionFor(userId, userId === 'user-456' ? 'Demo Student' : 'Student A')),
+    );
     api.fetchResources.mockImplementation((type?: string) =>
       Promise.resolve(type === 'LAB' ? [lab] : [room, lab]),
     );
@@ -74,6 +101,7 @@ describe('App', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: 'Study Room 302' })).toBeInTheDocument();
+    await signIn(user, 'user-456');
     await user.click(screen.getByRole('button', { name: /Study Room 302/ }));
     fireEvent.change(screen.getByLabelText('Start'), { target: { value: '2026-10-27T10:00' } });
     fireEvent.change(screen.getByLabelText('End'), { target: { value: '2026-10-27T11:00' } });
@@ -81,6 +109,10 @@ describe('App', () => {
 
     expect(await screen.findByRole('status')).toHaveTextContent('Reservation confirmed.');
     expect(await screen.findByText('CONFIRMED')).toBeInTheDocument();
+    expect(api.createReservation).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceId: room.id, userId: 'user-456' }),
+    );
+    expect(api.fetchUserReservations).toHaveBeenCalledWith('user-456');
 
     await user.click(screen.getByRole('button', { name: 'Book resource' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
@@ -94,19 +126,76 @@ describe('App', () => {
     expect(api.cancelReservation).toHaveBeenCalledWith(reservation.id);
   });
 
-  it('clears a cancellation failure when switching students', async () => {
+  it('shows the sign-in form instead of booking tools until the user signs in', async () => {
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: 'Study Room 302' })).toBeInTheDocument();
+    expect(screen.getByRole('form', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Book resource' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'My Bookings' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Student ID')).not.toBeInTheDocument();
+    expect(api.fetchUserReservations).not.toHaveBeenCalled();
+  });
+
+  it('signs in with the entered credentials and shows the signed-in account', async () => {
+    const user = userEvent.setup();
+    api.fetchUserReservations.mockResolvedValue([]);
+    render(<App />);
+
+    await signIn(user, 'user-456');
+
+    expect(api.login).toHaveBeenCalledWith({
+      userId: 'user-456',
+      password: 'correct horse battery',
+    });
+    const account = screen.getByRole('region', { name: 'Account' });
+    expect(account).toHaveTextContent('Demo Student');
+    expect(account).toHaveTextContent('user-456');
+    expect(await screen.findByText('No active reservations.')).toBeInTheDocument();
+    expect(screen.queryByRole('form', { name: 'Sign in' })).not.toBeInTheDocument();
+  });
+
+  it('shows the server message and stays signed out when the login fails', async () => {
+    const user = userEvent.setup();
+    api.login.mockRejectedValueOnce(
+      new ApiError(401, 'INVALID_CREDENTIALS', 'The user ID or password is incorrect.'),
+    );
+    render(<App />);
+
+    const form = screen.getByRole('form', { name: 'Sign in' });
+    await user.type(within(form).getByLabelText('User ID'), 'user-456');
+    await user.type(within(form).getByLabelText('Password'), 'wrong password');
+    await user.click(within(form).getByRole('button', { name: 'Sign in' }));
+
+    expect(await within(form).findByRole('alert')).toHaveTextContent(
+      'The user ID or password is incorrect.',
+    );
+    expect(within(form).getByLabelText('Password')).toHaveValue('');
+    expect(screen.queryByRole('region', { name: 'Account' })).not.toBeInTheDocument();
+    expect(api.fetchUserReservations).not.toHaveBeenCalled();
+  });
+
+  it('signs out and clears a cancellation failure before the next user signs in', async () => {
     const user = userEvent.setup();
     api.fetchUserReservations.mockResolvedValueOnce([reservation]).mockResolvedValueOnce([]);
     api.cancelReservation.mockRejectedValue(
       new ApiError(409, 'INVALID_STATE_TRANSITION', 'Already cancelled.'),
     );
     render(<App />);
+    await signIn(user, 'user-456');
     await screen.findByText('CONFIRMED');
     await user.click(screen.getByRole('button', { name: 'Cancel reservation' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Already cancelled.');
-    fireEvent.change(screen.getByLabelText('Student ID'), { target: { value: 'student-2' } });
+
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(api.logout).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('form', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByText('CONFIRMED')).not.toBeInTheDocument();
+
+    await signIn(user, 'student-a');
     expect(await screen.findByText('No active reservations.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.fetchUserReservations).toHaveBeenLastCalledWith('student-a');
   });
 
   it('reloads the directory when the type filter changes', async () => {

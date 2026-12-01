@@ -28,25 +28,44 @@ export function parseBooleanLiteral(value: unknown): boolean | null {
   return null;
 }
 
+// The pattern only fixes the shape; field ranges are checked numerically below. It uses no
+// nested quantifiers (fractions are spelled out as alternatives) so it cannot backtrack
+// catastrophically, which `security/detect-unsafe-regex` verifies.
+const TIMESTAMP_SHAPE =
+  /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(|\.\d|\.\d\d|\.\d\d\d)(Z|[+-](\d\d):(\d\d))$/;
+
 export function isTimestamp(value: unknown): value is string {
   if (typeof value !== 'string') return false;
-  const parts =
-    /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,3})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.exec(
-      value,
-    );
+  const parts = TIMESTAMP_SHAPE.exec(value);
   if (!parts) return false;
-  const year = Number(parts[1]);
-  const month = Number(parts[2]);
-  const day = Number(parts[3]);
-  if (year < 1) return false;
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-  if (daysInMonth === undefined || day > daysInMonth) return false;
+  const [year, month, day, hour, minute, second] = parts.slice(1, 7).map(Number);
+  const offsetHour = parts[9] === undefined ? 0 : Number(parts[9]);
+  const offsetMinute = parts[10] === undefined ? 0 : Number(parts[10]);
+  if (
+    year === undefined ||
+    month === undefined ||
+    day === undefined ||
+    hour === undefined ||
+    minute === undefined ||
+    second === undefined
+  )
+    return false;
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  if (hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) return false;
+  if (day > daysInMonth(year, month)) return false;
   // Date.parse alone silently rolls dates such as February 30 into the next month.
   const date = new Date(value);
   return (
     Number.isFinite(date.getTime()) && date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999
   );
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    return leap ? 29 : 28;
+  }
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
 }
 
 export function parseReservationInput(value: unknown): CreateReservationRequest | null {
