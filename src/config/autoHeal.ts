@@ -16,7 +16,13 @@ export function loadAutoHealConfig(env: NodeJS.ProcessEnv): AutoHealConfig {
       /^[A-Za-z0-9._-]{1,100}$/,
       'AUTO_FIX_MODEL',
     ),
-    logPath: env.AUTO_FIX_LOG_PATH ?? DEFAULT_LOG_PATH,
+    // The log's tail is sent to the external model API, so only a plain `*.log` file in the
+    // working directory may be read; an absolute path or `..` could exfiltrate other files.
+    logPath: matchOrThrow(
+      orDefault(env.AUTO_FIX_LOG_PATH, DEFAULT_LOG_PATH),
+      /^[A-Za-z0-9_-]{1,100}\.log$/,
+      'AUTO_FIX_LOG_PATH',
+    ),
     // A leading "-" would be read as an option by git/gh, so it is rejected.
     baseBranch: matchOrThrow(
       env.BASE_BRANCH,

@@ -3,13 +3,17 @@ import express from 'express';
 import mongoose from 'mongoose';
 import type { DatabaseConfig } from './config/environment';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { authRouter } from './routes/auth.routes';
 import { healthRouter } from './routes/health.routes';
 import { reservationRouter } from './routes/reservation.routes';
 import { resourceRouter } from './routes/resource.routes';
 
 export const app = express();
 
+// Do not advertise the framework and version to scanners.
+app.disable('x-powered-by');
 app.use('/api/v1', healthRouter);
+app.use('/api/v1', authRouter);
 app.use('/api/v1', resourceRouter);
 app.use('/api/v1', reservationRouter);
 app.use(notFoundHandler);

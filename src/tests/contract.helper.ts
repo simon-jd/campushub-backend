@@ -17,11 +17,17 @@ export function object(value: unknown): JsonObject {
   return value as JsonObject;
 }
 
+// Own-property lookup by a computed key. Going through a Map (rather than `record[key]`) never
+// reaches inherited members such as `constructor`, so a contract key cannot resolve to one.
+function property(record: JsonObject, key: string): unknown {
+  return new Map(Object.entries(record)).get(key);
+}
+
 const contract = object(JSON.parse(readFileSync('docs/openapi.json', 'utf8')) as unknown);
-const schemas = object(object(contract.components).schemas);
+const schemas = new Map(Object.entries(object(object(contract.components).schemas)));
 
 export function schema(name: string): unknown {
-  const found = schemas[name];
+  const found = schemas.get(name);
   assert.ok(found !== undefined, `Unknown schema ${name}`);
   return found;
 }
@@ -33,7 +39,7 @@ export function matchesSchema(value: unknown, rawSchema: unknown): void {
   if (typeof node.$ref === 'string') {
     const name = node.$ref.split('/').at(-1);
     assert.ok(name);
-    matchesSchema(value, schemas[name]);
+    matchesSchema(value, schemas.get(name));
     return;
   }
   if (Array.isArray(node.enum)) assert.ok(node.enum.includes(value));
@@ -50,7 +56,7 @@ export function matchesSchema(value: unknown, rawSchema: unknown): void {
     }
     for (const [key, field] of Object.entries(record)) {
       if (node.additionalProperties === false) assert.ok(Object.hasOwn(properties, key));
-      matchesSchema(field, properties[key]);
+      matchesSchema(field, property(properties, key));
     }
   } else if (node.type === 'string') {
     assert.ok(typeof value === 'string');
@@ -70,12 +76,12 @@ export function matchesSchema(value: unknown, rawSchema: unknown): void {
 // Asserts that a live response matches the documented body for its exact status code, which also
 // fails when an endpoint returns a status the contract never declared.
 export function assertResponse(result: HttpResult, path: string, method: string): void {
-  const operation = object(object(object(contract.paths)[path])[method]);
-  let response = object(object(operation.responses)[String(result.status)]);
+  const operation = object(property(object(property(object(contract.paths), path)), method));
+  let response = object(property(object(operation.responses), String(result.status)));
   if (typeof response.$ref === 'string') {
     const name = response.$ref.split('/').at(-1);
     assert.ok(name);
-    response = object(object(object(contract.components).responses)[name]);
+    response = object(property(object(object(contract.components).responses), name));
   }
   matchesSchema(result.body, object(object(response.content)['application/json']).schema);
 }

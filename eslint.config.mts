@@ -1,5 +1,6 @@
 import js from '@eslint/js';
 import { defineConfig } from 'eslint/config';
+import security from 'eslint-plugin-security';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
@@ -27,6 +28,29 @@ export default defineConfig(
       '@typescript-eslint/no-misused-promises': 'error',
       '@typescript-eslint/consistent-type-imports': ['error', { prefer: 'type-imports' }],
     },
+  },
+  // Lab 10 static security analysis. Every rule from the plugin's recommended set runs as an
+  // error (the preset only warns) so a security finding always fails `npm run lint` and CI.
+  {
+    files: ['src/**/*.ts'],
+    plugins: { security },
+    rules: Object.fromEntries(
+      Object.keys(security.configs.recommended.rules ?? {}).map((rule: string) => [rule, 'error']),
+    ),
+  },
+  // Reviewed exceptions (Lab 10, approved by the user). These rules flag any non-literal argument,
+  // so they cannot tell a validated path from an attacker-controlled one. Each exception is
+  // limited to one file and one rule; see docs/security-audit.md (finding SA-09).
+  {
+    // Paths come from readdir('src'), the AUTO_FIX_LOG_PATH `*.log` allowlist in
+    // src/config/autoHeal.ts, and agent patches that must name an existing editable src file.
+    files: ['src/scripts/autoHeal.ts'],
+    rules: { 'security/detect-non-literal-fs-filename': 'off' },
+  },
+  {
+    // The pattern is read from the repository's own docs/openapi.json, not from request input.
+    files: ['src/tests/contract.helper.ts'],
+    rules: { 'security/detect-non-literal-regexp': 'off' },
   },
   {
     files: ['src/routes/**/*.ts'],

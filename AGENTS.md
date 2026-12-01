@@ -15,6 +15,7 @@ Read this file, the user's current request, and the relevant code before startin
 - The only permitted direct runtime dependencies are `express` and `mongoose`. Node.js built-in modules are allowed.
 - The only permitted direct development dependencies are `typescript`, `ts-node`, `@types/node`, `@types/express`, `eslint`, `@eslint/js`, `typescript-eslint`, `jiti`, and `prettier`.
 - Lab 7 added these direct development dependencies, as the assignment requires, solely for automated testing: `jest`, `ts-jest`, `@types/jest`, `supertest`, `@types/supertest`, and `mongodb-memory-server`, plus `@types/semver` (with `skipLibCheck: false`, `tsc` needs it for `mongodb-memory-server`'s declarations). They must never be imported from non-test source. `tsconfig.json` lists `jest` in `types` so the Jest globals type-check.
+- Lab 10 added `eslint-plugin-security` as a direct development dependency, approved by the user, for static security analysis. Its recommended rules run as errors on `src/**/*.ts`. The only exceptions are the two single-file, single-rule entries in `eslint.config.mts` recorded in `docs/security-audit.md`; add no others without user approval.
 - The allowlist governs direct dependencies. npm resolves their transitive dependencies into the lockfile; do not treat those packages as independently approved application imports.
 - Before adding or replacing a direct dependency, explain why it is necessary and obtain user approval, then update this file and the lockfile.
 - Use npm and commit `package-lock.json`. Use `npm ci` when installing from an existing lockfile.
@@ -28,19 +29,19 @@ Read this file, the user's current request, and the relevant code before startin
 The application call direction is **Routes → Controllers → Services → Models**. Models define data; Services are the sole location for Mongoose query calls.
 Do not combine multiple layers' responsibilities in one file, even for a simple endpoint.
 
-| Location           | Permitted responsibilities                                                                                                   | Prohibited responsibilities                                                                      |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `src/app.ts`       | Create the Express application, mount shared middleware and routes, export the application and the database connection shell | Listen on a port, connect at import time, business logic, database queries                       |
-| `src/server.ts`    | Load configuration through `src/config/`, connect the database, start listening, handle startup failures and shutdown        | Route definitions or business rules                                                              |
-| `src/config/`      | Read, default, and validate environment variables into typed configuration                                                   | Express, Mongoose, connections, business logic                                                   |
-| `src/routes/`      | Map paths and HTTP methods to existing Controllers and middleware                                                            | Inline business logic, direct Service calls, database access                                     |
-| `src/controllers/` | Read and validate HTTP input, call Services, set response status and body, forward errors                                    | Import or call Mongoose Models, direct database queries, business rules                          |
-| `src/services/`    | Business logic and persistence operations, call Mongoose Models, accept and return typed data                                | Express request/response objects, HTTP status codes, route registration, HTTP response envelopes |
-| `src/models/`      | Define and export Mongoose schemas, record interfaces, document types, indexes, and models                                   | Execute queries, handle requests, implement business rules                                       |
-| `src/scripts/`     | Operational entry points such as seeding: load config, connect, call Services, disconnect                                    | Express handling, direct Model queries, business rules                                           |
-| `src/middleware/`  | Shared HTTP middleware, consistent 404 and error responses                                                                   | Business rules, database queries                                                                 |
-| `src/interfaces/`  | Request, response, business data, and function contracts                                                                     | Executable logic with side effects                                                               |
-| `src/types/`       | Type-only domain contracts (including Lab 2 reservation.ts) and third-party type extensions                                  | Application runtime logic                                                                        |
+| Location           | Permitted responsibilities                                                                                                             | Prohibited responsibilities                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `src/app.ts`       | Create the Express application, mount shared middleware and routes, export the application and the database connection shell           | Listen on a port, connect at import time, business logic, database queries                       |
+| `src/server.ts`    | Load configuration through `src/config/`, connect the database, start listening, handle startup failures and shutdown                  | Route definitions or business rules                                                              |
+| `src/config/`      | Read, default, and validate environment variables into typed configuration                                                             | Express, Mongoose, connections, business logic                                                   |
+| `src/routes/`      | Map paths and HTTP methods to existing Controllers and middleware                                                                      | Inline business logic, direct Service calls, database access                                     |
+| `src/controllers/` | Read and validate HTTP input, call Services, set response status and body, forward errors                                              | Import or call Mongoose Models, direct database queries, business rules                          |
+| `src/services/`    | Business logic and persistence operations, call Mongoose Models, accept and return typed data                                          | Express request/response objects, HTTP status codes, route registration, HTTP response envelopes |
+| `src/models/`      | Define and export Mongoose schemas, record interfaces, document types, indexes, and models                                             | Execute queries, handle requests, implement business rules                                       |
+| `src/scripts/`     | Operational entry points such as seeding: load config, connect, call Services, disconnect                                              | Express handling, direct Model queries, business rules                                           |
+| `src/middleware/`  | Shared HTTP middleware, consistent 404 and error responses, bearer-token authentication, role and `:userId` checks, input sanitization | Business rules, database queries                                                                 |
+| `src/interfaces/`  | Request, response, business data, and function contracts                                                                               | Executable logic with side effects                                                               |
+| `src/types/`       | Type-only domain contracts (including Lab 2 reservation.ts) and third-party type extensions                                            | Application runtime logic                                                                        |
 
 - Do not introduce unused classes, generic base classes, dependency injection containers, or additional architectural layers.
 - Since Lab 3, Services persist all domain data in MongoDB through Mongoose. Do not keep domain records in memory. The only permitted in-process state is the per-resource booking queue that serializes the overlap check and insert. The health check must remain independent of MongoDB.
@@ -159,3 +160,13 @@ Sections 2–8 govern the Express backend. `client/` is a separate Vite applicat
 - Keep reservation fetching, mutation, and form state in `client/src/hooks/`.
   UI components consume hooks and render results; Axios error normalization stays
   in the API module.
+
+## 11. Security (Lab 10)
+
+- Every `/reservations*` route mounts `requireAuth` from `src/middleware/auth.ts` first. New routes that read or change personal data must do the same. Only `/health`, `/resources`, and `/auth/login` are public.
+- Authorization: STUDENT tokens may act only on their own `userId`; confirming is ADMIN-only. A check that depends on a stored owner (such as cancelling) belongs in the Service's conditional query, so the check and the write are one atomic operation. Another user's reservation is reported as `404`, not `403`.
+- Tokens are HS256 JWTs built with `node:crypto` in `src/services/token.service.ts`. Accept only the exact header this server issues, compare signatures in constant time, and require `iss`, `sub`, `role`, `iat`, and `exp`. Do not add a JWT or password library without approval.
+- Read `JWT_SECRET`, `JWT_TTL_SECONDS`, and `DEMO_USER_PASSWORD` only through `src/config/auth.ts`. Never commit, log, or echo their values. `JWT_SECRET` has no default.
+- Store passwords only as salted scrypt hashes, and never return them from a Service. Give unknown users and wrong passwords the same `401 INVALID_CREDENTIALS`.
+- Every route that reads a query string or JSON body mounts `rejectUnsafeInput` from `src/middleware/sanitize.ts`, after the JSON parser where there is one. It is defense in depth: Controllers still validate `unknown` input strictly, schemas keep `cast: false` and `strict: 'throw'`, and Service filters compare user values with `$eq`.
+- Keep `npm audit --audit-level=high` clean, and record scan results in `docs/security-scan-results.md`. Never use `npm audit fix --force` without approval: it can change major versions.

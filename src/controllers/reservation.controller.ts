@@ -4,8 +4,10 @@ import {
   listUserReservations,
   updateReservationStatus,
 } from '../services/reservation.service';
+import type { AuthLocals } from '../interfaces/auth.interface';
 import type { ReservationIdParams } from '../interfaces/request-params.interface';
 import type { ErrorResponse, Reservation, ReservationTransition } from '../types/reservation';
+import { readActor } from '../validation/auth.validation';
 import {
   isIdentifier,
   isReservationStatus,
@@ -13,15 +15,16 @@ import {
 } from '../validation/reservation.validation';
 
 // Why each transition can be refused, phrased for the client that asked for it.
-const TRANSITION_CONFLICTS: Record<ReservationTransition, string> = {
-  CONFIRMED: 'Only a PENDING reservation can be confirmed.',
-  CANCELLED: 'Only a PENDING or CONFIRMED reservation can be cancelled.',
-};
+function transitionConflict(target: ReservationTransition): string {
+  return target === 'CONFIRMED'
+    ? 'Only a PENDING reservation can be confirmed.'
+    : 'Only a PENDING or CONFIRMED reservation can be cancelled.';
+}
 
 // Express 5 forwards rejected handler Promises to the shared error middleware (500 INTERNAL_ERROR).
 export async function createReservationController(
   request: Request<Record<string, string>, Reservation | ErrorResponse, unknown>,
-  response: Response<Reservation | ErrorResponse>,
+  response: Response<Reservation | ErrorResponse, AuthLocals>,
 ): Promise<void> {
   if (!request.is('application/json')) {
     response
@@ -35,6 +38,14 @@ export async function createReservationController(
       code: 'VALIDATION_ERROR',
       message:
         'Provide only resourceId, userId, startTime and endTime; IDs and ISO timestamps must be valid and startTime must precede endTime.',
+    });
+    return;
+  }
+  // Mass-assignment / spoofing guard: a student can only book under their own identity.
+  if (input.userId !== readActor(response.locals).userId) {
+    response.status(403).json({
+      code: 'FORBIDDEN',
+      message: 'userId must match the authenticated user.',
     });
     return;
   }
@@ -84,14 +95,14 @@ export async function listUserReservationsController(
 
 export async function cancelReservationController(
   request: Request<ReservationIdParams, Reservation | ErrorResponse, unknown>,
-  response: Response<Reservation | ErrorResponse>,
+  response: Response<Reservation | ErrorResponse, AuthLocals>,
 ): Promise<void> {
   await transitionReservation(request, response, 'CANCELLED');
 }
 
 export async function confirmReservationController(
   request: Request<ReservationIdParams, Reservation | ErrorResponse, unknown>,
-  response: Response<Reservation | ErrorResponse>,
+  response: Response<Reservation | ErrorResponse, AuthLocals>,
 ): Promise<void> {
   await transitionReservation(request, response, 'CONFIRMED');
 }
@@ -100,7 +111,7 @@ export async function confirmReservationController(
 // not an existing reservation's ObjectId returns 404, matching how creation treats resourceId.
 async function transitionReservation(
   request: Request<ReservationIdParams, Reservation | ErrorResponse, unknown>,
-  response: Response<Reservation | ErrorResponse>,
+  response: Response<Reservation | ErrorResponse, AuthLocals>,
   target: ReservationTransition,
 ): Promise<void> {
   if (Object.keys(request.query).length > 0) {
@@ -110,7 +121,11 @@ async function transitionReservation(
     });
     return;
   }
-  const result = await updateReservationStatus(request.params.id, target);
+  const result = await updateReservationStatus(
+    request.params.id,
+    target,
+    readActor(response.locals),
+  );
   switch (result.kind) {
     case 'not_found':
       response
@@ -120,7 +135,7 @@ async function transitionReservation(
     case 'invalid_state':
       response
         .status(409)
-        .json({ code: 'INVALID_STATE_TRANSITION', message: TRANSITION_CONFLICTS[target] });
+        .json({ code: 'INVALID_STATE_TRANSITION', message: transitionConflict(target) });
       return;
     case 'updated':
       response.status(200).json(result.reservation);

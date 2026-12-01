@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   ApiError,
   describeApiError,
-  isStudentId,
   type CreateReservationDTO,
   type Resource,
 } from '../api/campushubApi';
@@ -25,6 +24,7 @@ function bookingErrorMessage(error: unknown): string {
   return describeApiError(error, 'The booking could not be completed.');
 }
 
+// userId is the signed-in user's id; the API rejects a booking made for anyone else.
 export function useBookingForm(
   resource: Resource | null,
   userId: string,
@@ -55,10 +55,6 @@ export function useBookingForm(
     }
     if (endDate.getTime() <= startDate.getTime()) {
       setError('End time must be after the start time.');
-      return;
-    }
-    if (!isStudentId(userId)) {
-      setError('Enter a student ID using letters, numbers, hyphens, or underscores.');
       return;
     }
 

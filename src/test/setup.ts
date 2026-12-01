@@ -1,12 +1,16 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { connectDatabase, disconnectDatabase } from '../app';
+import { useTestAuthSecret } from './auth';
 
 // Jest runs each test file in its own module registry, so every file gets a private in-memory
 // MongoDB and its own Mongoose connection. Nothing here touches a developer or production database.
 const TEST_DB_NAME = 'campushub-test';
 
 let server: MongoMemoryServer | undefined;
+
+// Reservation routes verify bearer tokens with JWT_SECRET; every Jest file uses the test secret.
+useTestAuthSecret();
 
 beforeAll(async (): Promise<void> => {
   server = await MongoMemoryServer.create();

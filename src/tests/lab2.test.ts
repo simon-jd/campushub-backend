@@ -8,6 +8,7 @@ import mongoose from 'mongoose';
 import { app, connectDatabase, disconnectDatabase } from '../app';
 import { loadConfig } from '../config/environment';
 import { seedResources } from '../services/resource.service';
+import { bearer, bearerFor } from '../test/auth';
 import type { Resource } from '../types/reservation';
 import { assertResponse, matchesSchema, object, schema } from './contract.helper';
 import type { HttpResult, JsonObject } from './contract.helper';
@@ -80,9 +81,14 @@ test('Lab 2 HTTP contract', async (context: TestContext): Promise<void> => {
     contentType: string = 'application/json',
     extraHeaders: Record<string, string> = {},
   ): Promise<HttpResult> {
+    // Reservation routes require a bearer token (Lab 10). Public routes ignore the header.
     const response = await fetch(`${base}${path}`, {
       method,
-      headers: { 'Content-Type': contentType, ...extraHeaders },
+      headers: {
+        'Content-Type': contentType,
+        Authorization: bearerFor(path, body),
+        ...extraHeaders,
+      },
       ...(body === undefined
         ? {}
         : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
@@ -256,9 +262,7 @@ test('Lab 2 HTTP contract', async (context: TestContext): Promise<void> => {
         { ...booking, id: 'client-id' },
       ];
       for (const field of Object.keys(booking)) {
-        const incomplete = { ...booking };
-        delete incomplete[field];
-        invalid.push(incomplete);
+        invalid.push(Object.fromEntries(Object.entries(booking).filter(([key]) => key !== field)));
       }
       for (const body of invalid) {
         const result = await request('/reservations', 'POST', body);
@@ -375,12 +379,42 @@ test('Lab 2 HTTP contract', async (context: TestContext): Promise<void> => {
     },
   );
 
+  await context.test(
+    'reservation routes require a bearer token while the catalog stays public',
+    async (): Promise<void> => {
+      const anonymous = { Authorization: 'Basic dXNlci00NTY6cGFzc3dvcmQ=' };
+      for (const [path, method, body] of [
+        ['/reservations', 'POST', booking],
+        ['/reservations/user/user-456', 'GET', undefined],
+      ] as const) {
+        const result = await request(path, method, body, 'application/json', anonymous);
+        assert.equal(result.status, 401, path);
+        assert.equal(object(result.body).code, 'UNAUTHORIZED');
+      }
+      assert.equal(
+        (await request('/resources', 'GET', undefined, 'application/json', anonymous)).status,
+        200,
+      );
+      assert.equal(
+        (await request('/health', 'GET', undefined, 'application/json', anonymous)).status,
+        200,
+      );
+    },
+  );
+
   await context.test('JSON parsing is limited to the creation route', async (): Promise<void> => {
     for (const path of ['/health', '/resources', '/reservations/user/user-456']) {
       const result = await new Promise<HttpResult>((resolve, reject): void => {
         const outgoing = httpRequest(
           `${base}${path}`,
-          { method: 'GET', headers: { 'Content-Type': 'application/json', 'Content-Length': '1' } },
+          {
+            method: 'GET',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': '1',
+              Authorization: bearer('user-456'),
+            },
+          },
           (incoming: IncomingMessage): void => {
             let body = '';
             incoming.setEncoding('utf8');

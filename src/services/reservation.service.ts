@@ -1,5 +1,6 @@
 import { isObjectIdOrHexString, Types } from 'mongoose';
 import type { QueryFilter } from 'mongoose';
+import type { Actor } from '../interfaces/auth.interface';
 import type {
   ReservationResult,
   ReservationTransitionResult,
@@ -17,10 +18,9 @@ import { getResource } from './resource.service';
 // Which current statuses permit each transition. CANCELLED appears in no list, so it is
 // terminal, and a status is never a legal source for itself: re-confirming or re-cancelling
 // is reported as a conflict instead of silently succeeding.
-const ALLOWED_SOURCES: Record<ReservationTransition, readonly ReservationStatus[]> = {
-  CONFIRMED: ['PENDING'],
-  CANCELLED: ['PENDING', 'CONFIRMED'],
-};
+function allowedSources(target: ReservationTransition): readonly ReservationStatus[] {
+  return target === 'CONFIRMED' ? ['PENDING'] : ['PENDING', 'CONFIRMED'];
+}
 
 // The overlap check and insert are separate database round trips. Standalone MongoDB offers no
 // multi-document transaction, so bookings for one resource run one at a time in this process.
@@ -78,7 +78,7 @@ export async function listUserReservations(
   userId: string,
   status?: ReservationStatus,
 ): Promise<Reservation[]> {
-  const query: QueryFilter<ReservationRecord> = { userId };
+  const query: QueryFilter<ReservationRecord> = { userId: { $eq: userId } };
   if (status !== undefined) query.status = status;
   const documents = await ReservationModel.find(query).sort({ _id: 1 }).exec();
   return documents.map(toReservation);
@@ -88,20 +88,28 @@ export async function listUserReservations(
 // both observe the same source status and both report success. A cancellation needs no booking
 // lock: it only removes an interval from the overlap query, so a create racing it either still
 // sees the old reservation and declines, or no longer sees it and succeeds. Neither double-books.
+//
+// Ownership (Lab 10, IDOR): unless the actor is an ADMIN, the filter also requires
+// `userId === actor.userId`. The check and the write are the same atomic operation, so there is
+// no window between "is this mine?" and "cancel it". Another user's reservation is reported as
+// not_found, so callers cannot probe which ObjectIds exist.
 export async function updateReservationStatus(
   id: string,
   target: ReservationTransition,
+  actor: Actor,
 ): Promise<ReservationTransitionResult> {
   if (!isObjectIdOrHexString(id)) return { kind: 'not_found' };
+  const visible: QueryFilter<ReservationRecord> = { _id: id };
+  if (actor.role !== 'ADMIN') visible.userId = { $eq: actor.userId };
   const document = await ReservationModel.findOneAndUpdate(
-    { _id: id, status: { $in: ALLOWED_SOURCES[target] } },
+    { ...visible, status: { $in: allowedSources(target) } },
     { status: target },
     { returnDocument: 'after' },
   ).exec();
   if (document !== null) return { kind: 'updated', reservation: toReservation(document) };
-  // The update matched nothing. Re-read to separate a missing reservation from a status that
-  // forbids this transition, because the two map to different HTTP responses.
-  const existing = await ReservationModel.exists({ _id: id }).exec();
+  // The update matched nothing. Re-read to separate a missing (or not-owned) reservation from a
+  // status that forbids this transition, because the two map to different HTTP responses.
+  const existing = await ReservationModel.exists(visible).exec();
   return { kind: existing === null ? 'not_found' : 'invalid_state' };
 }
 

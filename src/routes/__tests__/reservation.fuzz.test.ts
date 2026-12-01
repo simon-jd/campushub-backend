@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { app } from '../../app';
+import { bearer } from '../../test/auth';
 import { at, bodyRecord, createResource, HOUR } from '../../test/factories';
 
 // Boundary fuzzing for POST /api/v1/reservations. Inputs are generated from a seeded PRNG, so a
@@ -102,8 +103,12 @@ function pick<T>(items: readonly T[], random: () => number): T {
   return item;
 }
 
+// Reservation routes require a bearer token (Lab 10); each request acts as the user it books for
+// or lists, so the ownership check never masks the validation outcome being fuzzed.
 async function reservationCount(userId: string): Promise<number> {
-  const response = await request(app).get(`${URL}/user/${userId}`);
+  const response = await request(app)
+    .get(`${URL}/user/${userId}`)
+    .set('Authorization', bearer(userId));
   return (response.body as unknown[]).length;
 }
 
@@ -114,7 +119,7 @@ describe('POST /api/v1/reservations — seeded fuzzing', () => {
     const outcomes = new Map<number, number>();
 
     for (let i = 0; i < ITERATIONS; i += 1) {
-      const payload: Record<string, unknown> = {
+      const valid: Record<string, unknown> = {
         resourceId: resource.id,
         userId: 'fuzzer',
         startTime: at(0),
@@ -122,23 +127,27 @@ describe('POST /api/v1/reservations — seeded fuzzing', () => {
       };
       const field = pick(FIELDS, random);
       const mutation = Math.floor(random() * 4);
+      let payload: Record<string, unknown>;
       let description: string;
       if (mutation === 0) {
-        delete payload[field];
+        payload = Object.fromEntries(Object.entries(valid).filter(([key]) => key !== field));
         description = `remove ${field}`;
       } else if (mutation === 1) {
-        payload[`extra${String(i)}`] = 'x';
+        payload = { ...valid, [`extra${String(i)}`]: 'x' };
         description = 'add unknown field';
       } else {
         const bad = pick(
           field === 'userId' || field === 'resourceId' ? BAD_IDENTIFIERS : BAD_TIMESTAMPS,
           random,
         );
-        payload[field] = bad;
+        payload = { ...valid, [field]: bad };
         description = `${field} = ${JSON.stringify(bad)}`;
       }
 
-      const response = await request(app).post(URL).send(payload);
+      const response = await request(app)
+        .post(URL)
+        .set('Authorization', bearer('fuzzer'))
+        .send(payload);
       outcomes.set(response.status, (outcomes.get(response.status) ?? 0) + 1);
 
       // resourceId is the one field where an *identifier-shaped* value is also a lookup; every
@@ -172,7 +181,10 @@ describe('POST /api/v1/reservations — seeded fuzzing', () => {
         endTime: at(HOUR),
         [field]: value,
       };
-      const response = await request(app).post(URL).send(payload);
+      const response = await request(app)
+        .post(URL)
+        .set('Authorization', bearer('fuzzer'))
+        .send(payload);
       if (response.status !== 400)
         failures.push(`${field}=${JSON.stringify(value)} -> ${String(response.status)}`);
     }
@@ -196,6 +208,7 @@ describe('POST /api/v1/reservations — time-range boundary fuzzing', () => {
 
       const response = await request(app)
         .post(URL)
+        .set('Authorization', bearer(`user-${String(i)}`))
         .send({
           resourceId: resource.id,
           userId: `user-${String(i)}`,
@@ -222,6 +235,7 @@ describe('POST /api/v1/reservations — time-range boundary fuzzing', () => {
       const end = start + 1 + Math.floor(random() * 2_000);
       return request(app)
         .post(URL)
+        .set('Authorization', bearer(`racer-${String(i)}`))
         .send({
           resourceId: resource.id,
           userId: `racer-${String(i)}`,

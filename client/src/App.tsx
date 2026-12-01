@@ -2,17 +2,19 @@ import { useEffect, useState, type ReactElement } from 'react';
 import {
   describeApiError,
   fetchResources,
-  isStudentId,
   type Resource,
   type ResourceType,
 } from './api/campushubApi';
+import { useAuth } from './hooks/useAuth';
 import { useReservations } from './hooks/useReservations';
+import { AccountSummary } from './components/AccountSummary';
 import { BookingForm } from './components/BookingForm';
 import { ResourceList } from './components/ResourceList';
+import { SignInForm } from './components/SignInForm';
 import { UserReservations } from './components/UserReservations';
 
 export default function App(): ReactElement {
-  const [userId, setUserId] = useState('user-456');
+  const { user, notice: sessionNotice, signIn, signOut } = useAuth();
   const [typeFilter, setTypeFilter] = useState<ResourceType | 'ALL'>('ALL');
   const [resources, setResources] = useState<Resource[]>([]);
   const [knownResources, setKnownResources] = useState<ReadonlyMap<string, Resource>>(new Map());
@@ -27,7 +29,7 @@ export default function App(): ReactElement {
     error: reservationsError,
     book: handleBook,
     cancel: handleCancel,
-  } = useReservations(userId);
+  } = useReservations(user?.id ?? null);
 
   useEffect(() => {
     let active = true;
@@ -97,32 +99,24 @@ export default function App(): ReactElement {
           onTypeFilterChange={selectType}
           onSelect={setSelected}
         />
-        <div className="grid content-start gap-6">
-          <label className="grid gap-1 text-sm font-semibold text-stone-800">
-            Student ID
-            <input
-              value={userId}
-              onChange={(event) => {
-                setUserId(event.target.value);
-              }}
-              className="rounded-lg border border-stone-300 bg-white px-3 py-2 font-normal"
-              autoComplete="off"
+        {user ? (
+          // Keyed by user so form, notice, and cancellation state never carry over to another account.
+          <div key={user.id} className="grid content-start gap-6">
+            <AccountSummary user={user} onSignOut={signOut} />
+            <BookingForm resource={selected} userId={user.id} onSubmit={handleBook} />
+            <UserReservations
+              reservations={reservations}
+              resourcesById={knownResources}
+              isLoading={reservationsLoading}
+              error={reservationsError}
+              onCancel={handleCancel}
             />
-          </label>
-          <BookingForm resource={selected} userId={userId} onSubmit={handleBook} />
-          <UserReservations
-            key={userId}
-            reservations={isStudentId(userId) ? reservations : []}
-            resourcesById={knownResources}
-            isLoading={isStudentId(userId) && reservationsLoading}
-            error={
-              isStudentId(userId)
-                ? reservationsError
-                : 'Enter a student ID using letters, numbers, hyphens, or underscores.'
-            }
-            onCancel={handleCancel}
-          />
-        </div>
+          </div>
+        ) : (
+          <div className="grid content-start gap-6">
+            <SignInForm notice={sessionNotice} onSignIn={signIn} />
+          </div>
+        )}
       </main>
     </div>
   );
