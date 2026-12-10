@@ -8,10 +8,11 @@ behind an isolated Routes → Controllers → Services → Models architecture.
 
 The live app and the API are the same Render web service, built from `lab10-security-audit`.
 
-| Surface | URL                                               |
-| ------- | ------------------------------------------------- |
-| App     | https://campushub-54zj.onrender.com               |
-| Health  | https://campushub-54zj.onrender.com/api/v1/health |
+| Surface    | URL                                               |
+| ---------- | ------------------------------------------------- |
+| App        | https://campushub-54zj.onrender.com               |
+| Health     | https://campushub-54zj.onrender.com/api/v1/health |
+| Screencast | https://www.youtube.com/watch?v=zDi7bF0XdyE       |
 
 Sign in with `user-456`, `student-a`, `student-b`, or `admin`. The password is the local `DEMO_USER_PASSWORD` used to seed the database; it is not stored in the repository. The free instance sleeps when idle, so the first request after a pause can take about a minute. MongoDB Atlas holds the data. `MONGODB_URI` is set only in the Render environment.
 
