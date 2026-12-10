@@ -6,6 +6,7 @@ services:
     name: campushub
     runtime: docker
     plan: free
+    region: virginia
     branch: lab10-security-audit
     healthCheckPath: /api/v1/health
     dockerfilePath: ./Dockerfile

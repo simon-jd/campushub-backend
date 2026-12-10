@@ -4,6 +4,27 @@ CS 5500 CampusHub backend using TypeScript, Express, and Mongoose.
 Lab 2 defined the OpenAPI contract; Lab 3 persists resources and reservations in MongoDB
 behind an isolated Routes → Controllers → Services → Models architecture.
 
+## Production
+
+The live app and the API are the same Render web service, built from `lab10-security-audit`.
+
+| Surface | URL                                               |
+| ------- | ------------------------------------------------- |
+| App     | https://campushub-54zj.onrender.com               |
+| Health  | https://campushub-54zj.onrender.com/api/v1/health |
+
+Sign in with `user-456`, `student-a`, `student-b`, or `admin`. The password is the local `DEMO_USER_PASSWORD` used to seed the database; it is not stored in the repository. The free instance sleeps when idle, so the first request after a pause can take about a minute. MongoDB Atlas holds the data. `MONGODB_URI` is set only in the Render environment.
+
+```text
+Browser ── https://campushub-54zj.onrender.com
+              │  static client and /api/v1 on one origin
+              ▼
+         Render web service (Docker)
+              │  MONGODB_URI from the environment
+              ▼
+         MongoDB Atlas (campushub)
+```
+
 ## Setup
 
 - Node.js `>=24.21.0`, npm `>=11.19.1`, and a reachable MongoDB server (local default `mongodb://127.0.0.1:27017`).
