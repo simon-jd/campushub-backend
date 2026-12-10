@@ -10,17 +10,59 @@ export interface DatabaseConfig {
 
 export interface AppConfig {
   port: number;
+  // Loopback unless a container or host sets HOST. Never default to every interface.
+  host: string;
   database: DatabaseConfig;
+  // Built Vite client to serve on this same origin. Unset during Vite dev.
+  clientDist?: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
+  const clientDist = parseClientDist(env.CLIENT_DIST);
   return {
     port: parsePort(env.PORT ?? DEFAULT_PORT),
+    host: parseHost(env.HOST ?? '127.0.0.1'),
     database: {
       uri: parseMongoUri(env.MONGODB_URI ?? DEFAULT_MONGODB_URI),
       dbName: parseDbName(env.MONGODB_DB_NAME ?? DEFAULT_MONGODB_DB_NAME),
     },
+    ...(clientDist === undefined ? {} : { clientDist }),
   };
+}
+
+function isIpv4Octet(value: string | undefined): boolean {
+  if (value === undefined || !/^(0|[1-9]\d{0,2})$/.test(value)) {
+    return false;
+  }
+  return Number(value) <= 255;
+}
+
+function parseHost(value: string): string {
+  if (value === 'localhost') {
+    return value;
+  }
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  const valid =
+    match !== null &&
+    isIpv4Octet(match[1]) &&
+    isIpv4Octet(match[2]) &&
+    isIpv4Octet(match[3]) &&
+    isIpv4Octet(match[4]);
+  // Do not echo the rejected value: it may have been copied from a connection string.
+  if (!valid) {
+    throw new Error('Invalid HOST: expected localhost or an IPv4 address.');
+  }
+  return value;
+}
+
+function parseClientDist(value: string | undefined): string | undefined {
+  if (value === undefined || value.length === 0) {
+    return undefined;
+  }
+  if (/[\0\r\n]/.test(value)) {
+    throw new Error('Invalid CLIENT_DIST: expected a filesystem path.');
+  }
+  return value;
 }
 
 function parsePort(value: string): number {

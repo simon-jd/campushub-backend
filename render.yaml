@@ -1,0 +1,27 @@
+# Render Blueprint for the CampusHub web process.
+# Render does not host MongoDB. Set MONGODB_URI in the service environment
+# (mongodb:// or mongodb+srv://). Do not commit that value.
+services:
+  - type: web
+    name: campushub
+    runtime: docker
+    plan: free
+    branch: lab10-security-audit
+    healthCheckPath: /api/v1/health
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: MONGODB_DB_NAME
+        value: campushub
+      - key: CLIENT_DIST
+        value: /app/client/dist
+      - key: JWT_TTL_SECONDS
+        value: '3600'
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEMO_USER_PASSWORD
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false

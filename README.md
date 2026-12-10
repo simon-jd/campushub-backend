@@ -14,11 +14,26 @@ behind an isolated Routes → Controllers → Services → Models architecture.
 - Run `npm run seed` once to load the sample resource catalog and the demo accounts `student-a`, `student-b`,
   `user-456` (STUDENT) and `admin` (ADMIN), all using `DEMO_USER_PASSWORD`.
 - Run `npm run dev`, or `npm run build` followed by `npm start`.
+- Leave `CLIENT_DIST` unset when you use the Vite dev server. The container sets it so one process serves both the UI and the API.
+
+## Docker
+
+`docker compose up --build` starts MongoDB 7 and the production image. MongoDB 8 does not start on Docker Desktop's current Linux kernel (7.0.12). The image builds the API and the client, then `docker/start.sh` seeds the demo catalog and listens on `0.0.0.0:3000`.
+
+Copy `.env-example` to `.env` first and set `JWT_SECRET` and `DEMO_USER_PASSWORD`. Compose reads those names from `.env` and passes them into the container. The image does not contain `.env`. Inside the stack, `MONGODB_URI` is `mongodb://mongo:27017`, not the localhost value in `.env`.
+
+Open `http://127.0.0.1:3000`. Health is `http://127.0.0.1:3000/api/v1/health`. Sign in with `user-456`, `student-a`, `student-b`, or `admin` and `DEMO_USER_PASSWORD`.
+
+`docker compose down` stops the stack. `docker compose down -v` also deletes the MongoDB volume. `docker-compose up --build` is the same entry point when that binary is installed.
+
+## Environment
 
 | Variable             | Default                     | Purpose                                                      |
 | -------------------- | --------------------------- | ------------------------------------------------------------ |
-| `PORT`               | `3000`                      | HTTP port on `127.0.0.1`; integer from 1 to 65535            |
+| `PORT`               | `3000`                      | HTTP port; integer from 1 to 65535                           |
+| `HOST`               | `127.0.0.1`                 | Bind address. Containers set `0.0.0.0`                       |
 | `MONGODB_URI`        | `mongodb://127.0.0.1:27017` | MongoDB connection string (`mongodb://` or `mongodb+srv://`) |
+| `CLIENT_DIST`        | unset                       | Built client directory served on this same origin            |
 | `MONGODB_DB_NAME`    | `campushub`                 | Database name; overrides any database path in the URI        |
 | `JWT_SECRET`         | none (required)             | HS256 signing key for bearer tokens, at least 32 characters  |
 | `JWT_TTL_SECONDS`    | `3600`                      | Token lifetime, 60 to 86400 seconds                          |
@@ -201,8 +216,8 @@ The API `id` of a resource or reservation is its MongoDB `_id` in hexadecimal; S
 
 The overlap check and insert are separate database round trips, and standalone MongoDB has no multi-document
 transactions. Bookings for the same resource are therefore serialized inside one server process. This does not
-protect against several server processes sharing one database. There is no authentication or user database lookup.
-Do not deploy this lab implementation as a production booking system.
+protect against several server processes sharing one database. Lab 10 requires a bearer token on every reservation route; demo accounts are created by `npm run seed`.
+One CampusHub process is not a multi-instance booking system.
 
 ## Frontend
 

@@ -1,0 +1,37 @@
+# Local production-shaped stack. Secrets come from the shell environment or the
+# gitignored .env file in this directory. They are not copied into the image.
+services:
+  mongo:
+    # MongoDB 8 and 9 refuse kernels 6.19.0 through 7.0.13 (SERVER-121912).
+    # Docker Desktop's linuxkit VM is 7.0.12, so this stack stays on 7, which is unaffected.
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.runCommand({ ping: 1 }).ok']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  campushub:
+    build: .
+    restart: unless-stopped
+    ports:
+      - '3000:3000'
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DB_NAME: campushub
+      CLIENT_DIST: /app/client/dist
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      JWT_TTL_SECONDS: ${JWT_TTL_SECONDS:-3600}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:?set DEMO_USER_PASSWORD in .env}
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+volumes:
+  mongo-data:
